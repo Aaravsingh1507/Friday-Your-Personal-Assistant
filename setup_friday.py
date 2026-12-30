@@ -90,7 +90,7 @@ def main():
         return subprocess.check_output([python, "-c", script, options.voice or "", options.speech_model or "", "light" if gigabytes < 6 else "parakeet", name, options.model or ""], cwd=home, text=True).strip().split("|")
     voice, speech, model, known = settings()
     if ASK and speech == "parakeet" and not options.speech_model and gigabytes >= 12:
-        print("  She understands English. She can learn Hindi and Hinglish too: 900 MB more to download, and up to 2.2 GB more memory while you speak Hindi.")
+        print("  She understands English. She can learn Hindi and Hinglish too: 900 MB more to download, and about 2.5 GB more memory while you speak Hindi.")
         if ask("  Do you want that? (y/n) ").strip().lower()[:1] in ("y", "h"):  # yes, or haan
             options.speech_model = "hindi"
             voice, speech, model, known = settings()

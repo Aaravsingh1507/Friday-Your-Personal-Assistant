@@ -13,6 +13,7 @@ import os
 import secrets
 import socket
 import sys
+import threading
 
 from . import netguard, remote
 from .config import DATA_DIR, load_settings
@@ -140,10 +141,16 @@ def keys(settings, store) -> int:
 
     print("An online brain makes her fast and lets her look things up. Leave a line empty to skip it.")
     print("  Groq has a free plan and is the fastest: https://console.groq.com/keys")
+    print("  Nvidia has a free trial, and takes over when Groq's limit is reached. Click Get API Key at https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b")
+    print("    Nvidia improves its AI with what you ask there. She keeps your files, mail, apps, lists and memories from it.")
+    print("    Nvidia's rules: only for adults, only for trying things out, and nothing personal.")
     print("  Claude: https://platform.claude.com/settings/keys (needs API credit, which a Claude subscription doesn't include)")
     print("  Nothing shows while you type or paste. In a black Windows terminal, paste with a right-click, not Ctrl+V.\n")
+    if store.kept("gemini_key"):
+        store.drop("gemini_key")
+        print("  Your Gemini key is deleted from this laptop.\n")
     netguard.allow_online(settings.online)
-    for name, start in (("groq", "gsk_"), ("claude", "sk-ant-")):
+    for name, start in (("groq", "gsk_"), ("nvidia", "nvapi-"), ("claude", "sk-ant-")):
         label, old = KEYS[name][0], store.kept(f"{name}_key")
         for _ in range(4):
             value = getpass(f"  {label} key{' (already saved, Enter keeps it, a dash removes it)' if old and looks_real(name, old) else ''}: ")
@@ -173,19 +180,22 @@ def keys(settings, store) -> int:
                 break
             old = ""
     gmail(store)
+    calendar(store)
     return 0
 
 
 def gmail(store) -> None:
-    """The address and an app password for reading Gmail. An app password works for this one thing and can be taken back at any time."""
+    """The address and an app password for Gmail. An app password works without your normal one and can be taken back at any time."""
     import re
     from getpass import getpass
 
     from .mail import Mailbox
     from .policy import Refused
+    from .post import Post
 
     old = store.kept("gmail_address") if store.kept("gmail_password") else ""
-    print("\nShe can also read your Gmail and sum it up. She only reads: she can't send, change or delete anything.")
+    print("\nShe can also look after your Gmail: sum it up, write and answer mail, archive it or put it in the bin.")
+    print("  Reading she just does. Before every change she asks you, and an email goes out only after you have heard it and read out a number.")
     print("  What your mail says stays on this laptop. Leave the line empty to skip it.")
     print("  You need an app password, which is not your normal password:")
     print("    1. Turn on 2-Step Verification: https://myaccount.google.com/security")
@@ -217,8 +227,55 @@ def gmail(store) -> None:
             continue
         store.keep("gmail_address", address)
         store.keep("gmail_password", password)
-        return print("it works. Ask her: \"Read my mail\".")
+        try:
+            Post(address, password).test_sending()
+        except Refused as exc:
+            print(f"she can read your mail. {exc}")
+            return
+        return print("it works. Ask her: \"Read my mail\", or \"Write an email to\" and a name.")
+
+
+def calendar(store) -> None:
+    """The private address of a Google Calendar. It can only be read with it, and Google can replace it at any time."""
+    from getpass import getpass
+
+    from .events import LINK, Calendar
+    from .policy import Refused
+
+    old = bool(store.kept("calendar_link"))
+    print("\nShe can also know your Google Calendar: tell you what is on, and warn you ten minutes before something starts.")
+    print("  She can only read it. What is in it stays on this laptop.")
+    print("    1. On a computer, open https://calendar.google.com/calendar/r/settings and click your calendar on the left")
+    print("    2. Scroll down to \"Secret address in iCal format\" and copy it. Treat it like a password.")
+    try:
+        want = input(f"  Connect it now? Type y{', Enter keeps the one you have, a dash removes it' if old else ', or press Enter to skip'}: ").strip().lower()
+    except EOFError:
+        return
+    if want == "-":
+        store.drop("calendar_link")
+        return print("  The calendar is disconnected.")
+    if want not in ("y", "yes"):
+        return
+    for _ in range(3):
+        link = "".join(getpass("  Paste the secret address with a right-click (nothing shows): ").split())
+        if not link:
+            return
+        if not LINK.fullmatch(link):
+            print("  That isn't it. It starts with https://calendar.google.com/calendar/ical/ and ends with basic.ics. The public address doesn't work.")
+            continue
+        print("  Trying it... ", end="", flush=True)
+        try:
+            Calendar.fetch(link)
+        except Refused as exc:
+            print(exc)
+            continue
+        store.keep("calendar_link", link)
+        return print("it works. Ask her: \"What's on my calendar tomorrow?\"")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    late = threading.Timer(8, os._exit, (code or 0,))  # everything is saved and closed by now, so nothing may keep her here
+    late.daemon = True
+    late.start()
+    sys.exit(code)

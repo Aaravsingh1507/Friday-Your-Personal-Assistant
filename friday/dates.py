@@ -8,7 +8,8 @@ from datetime import datetime, timedelta
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
-         "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "forty-five": 45, "sixty": 60}
+         "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "forty-five": 45, "fifty": 50, "sixty": 60, "ninety": 90,
+         "twenty five": 25, "twenty-five": 25, "thirty five": 35, "thirty-five": 35, "forty five": 45}
 PARTS = {"morning": 9, "afternoon": 15, "evening": 18, "night": 21, "noon": 12, "midnight": 0}
 
 _num = r"(\d+(?:\.\d+)?|" + "|".join(sorted(WORDS, key=len, reverse=True)) + r")"
@@ -32,13 +33,40 @@ R_BARE = re.compile(r"\b(?:at|by|around)\s+(\d{1,2})(?:\s*o'?clock)?\b(?!\s*(?:%
 R_PART = re.compile(r"\b(in the |this |at |by )?(morning|afternoon|evening|night|noon|midnight)\b", I)
 
 
+# The ears write numbers the way they were spoken: "at five", "half past six", "seven thirty in the evening".
+_HOURS = "one two three four five six seven eight nine ten eleven twelve".split()
+_MINUTES = {"oh five": 5, "o five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "twenty five": 25, "thirty": 30, "thirty five": 35, "forty": 40, "forty five": 45, "fifty": 50, "fifty five": 55}
+_hour = rf"({'|'.join(sorted(_HOURS, key=len, reverse=True))})"
+_minute = rf"({'|'.join(sorted(_MINUTES, key=len, reverse=True)).replace(' ', '[ -]')})"
+_half = r"\s*(?:a\.?m\b|p\.?m\b|o'?\s?clock|in the (?:morning|afternoon|evening)|at night|tonight)"
+R_PAST = re.compile(rf"(?<!from )(?<!between )\b(half|(?:a )?quarter|five|ten|twenty|twenty[ -]five)(?: minutes)? (past|to) (?:{_hour}|(\d{{1,2}}))\b", I)
+R_SAID = re.compile(rf"\b(at|by|around|before|until|till)\s+{_hour}(?:[ -]{_minute})?(?={_half}|\s*$|\s*[,.!?;]|\s+(?:to|about|that|on|in|every|and|for|sharp|today|tomorrow|this|next|{'|'.join(DAYS)})\b)", I)
+R_ALONE = re.compile(rf"\b{_hour}(?:[ -]{_minute})?(?={_half})", I)
+
+
+def _digits(text: str) -> str:
+    """Spoken times in figures, and nothing else: "two files" stays as it is."""
+    def past(m: re.Match) -> str:
+        hour, word = _HOURS.index(m[3].lower()) + 1 if m[3] else int(m[4]), m[1].lower().replace("-", " ")
+        minutes = 30 if word == "half" else 15 if "quarter" in word else WORDS[word]
+        if m[2].lower() == "to":
+            hour, minutes = hour - 1 or 12, 60 - minutes
+        return f"{hour}:{minutes:02d}"
+
+    def clock(hour: str, minute: str | None) -> str:
+        return str(_HOURS.index(hour.lower()) + 1) + (f":{_MINUTES[minute.lower().replace('-', ' ')]:02d}" if minute else "")
+    text = R_PAST.sub(past, text)
+    text = R_SAID.sub(lambda m: f"{m[1]} {clock(m[2], m[3])}", text)
+    return R_ALONE.sub(lambda m: clock(m[1], m[2]), text)
+
+
 def _n(text: str) -> float:
     return WORDS.get(text.lower(), 0) or float(text)
 
 
 def extract_when(text: str, now: datetime | None = None) -> tuple[str, datetime | None]:
     """Return (text without the date words, the date). The date is None if there is none."""
-    now = now or datetime.now()
+    now, text = now or datetime.now(), _digits(text)
     cut: list[tuple[int, int]] = []
 
     def take(m: re.Match) -> re.Match:

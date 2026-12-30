@@ -3,13 +3,14 @@ words, and whose voice it is. Audio stays in memory and is never saved or sent."
 from __future__ import annotations
 
 import base64
-import os
 import re
+import threading
 import time
 from collections import deque
 from typing import Callable
 
 import numpy as np
+import psutil
 
 from . import hindi
 from .models import KWS, SPEECH, VOICE_PRINT, verify
@@ -93,11 +94,16 @@ class Ears:
     """The models, loaded once. Each file's fingerprint is checked first."""
 
     REST = 300   # after this many seconds without Hindi, its model leaves the memory again
+    LATELY = 1800  # someone who spoke Hindi this recently will probably do so again
+    THREADS = 3    # measured on a 16-core laptop: more only keep the processor busy, the words come no sooner
+    PART = 8       # seconds. After about ten the Hindi model stops writing, and long sound makes it take gigabytes more
     SURE = -0.2  # the English model's average confidence. Hindi speech scores lower, clear English higher
 
     knows_hindi = False
     other = None      # the second model, for Hindi. Only in memory while it is being used
     other_used = 0.0
+    spoke_hindi = -1e9
+    loading = threading.Lock()
 
     def __init__(self, speech_model: str):
         import sentencepiece
@@ -131,37 +137,46 @@ class Ears:
         path = verify(SPEECH["parakeet" if speech_model == "hindi" else speech_model])
         if speech_model in ("parakeet", "hindi"):
             self.stt = so.OfflineRecognizer.from_transducer(encoder=str(path / "encoder.int8.onnx"), decoder=str(path / "decoder.int8.onnx"),
-                                                            joiner=str(path / "joiner.int8.onnx"), tokens=str(path / "tokens.txt"), num_threads=4, model_type="nemo_transducer")
+                                                            joiner=str(path / "joiner.int8.onnx"), tokens=str(path / "tokens.txt"), num_threads=self.THREADS, model_type="nemo_transducer")
         else:
             self.stt = so.OfflineRecognizer.from_moonshine(preprocessor=str(path / "preprocess.onnx"), encoder=str(path / "encode.int8.onnx"),
                                                            uncached_decoder=str(path / "uncached_decode.int8.onnx"), cached_decoder=str(path / "cached_decode.int8.onnx"),
-                                                           tokens=str(path / "tokens.txt"), num_threads=4)
+                                                           tokens=str(path / "tokens.txt"), num_threads=self.THREADS)
         self.prints = so.SpeakerEmbeddingExtractor(so.SpeakerEmbeddingExtractorConfig(model=str(verify(VOICE_PRINT)), num_threads=1))
         self._write_down(self.stt, np.zeros(RATE, np.float32))  # the first run is slow, so do it now
         self.voice_print(np.random.default_rng(0).normal(0, 0.01, RATE).astype(np.float32))
 
     def load_hindi(self) -> bool:
         """Get the second model, if it isn't there already. It is big, so it doesn't wait in memory all day."""
-        self.other_used = time.monotonic()
-        if self.other is None and self.knows_hindi:
-            import sherpa_onnx as so
-            try:
-                path = verify(SPEECH["hindi"])
-                self.other = so.OfflineRecognizer.from_qwen3_asr(conv_frontend=str(path / "conv_frontend.onnx"), encoder=str(path / "encoder.int8.onnx"),
-                                                                 decoder=str(path / "decoder.int8.onnx"), tokenizer=str(path / "tokenizer"),
-                                                                 num_threads=max(4, min(8, (os.cpu_count() or 8) // 2)))
-                note(f"hindi model loaded in {time.monotonic() - self.other_used:.1f} s")
-            except Exception as exc:  # she still understands English
-                note(f"hindi model: {type(exc).__name__}: {exc}")
-        return self.other is not None
+        with self.loading:
+            self.other_used = time.monotonic()
+            if self.other is None and self.knows_hindi:
+                import sherpa_onnx as so
+                try:
+                    path = verify(SPEECH["hindi"])
+                    self.other = so.OfflineRecognizer.from_qwen3_asr(conv_frontend=str(path / "conv_frontend.onnx"), encoder=str(path / "encoder.int8.onnx"),
+                                                                     decoder=str(path / "decoder.int8.onnx"), tokenizer=str(path / "tokenizer"),
+                                                                     num_threads=self.THREADS)
+                    note(f"hindi model loaded in {time.monotonic() - self.other_used:.1f} s")
+                except Exception as exc:  # she still understands English
+                    note(f"hindi model: {type(exc).__name__}: {exc}")
+            return self.other is not None
+
+    def warm_hindi(self) -> None:
+        """She was called by someone who spoke Hindi a short while ago: get its model now, beside everything else, so their first sentence doesn't wait for it."""
+        if psutil.virtual_memory().percent > 88:
+            return  # it takes over a gigabyte. A Hindi sentence still loads it
+        if self.other is None and self.knows_hindi and time.monotonic() - self.spoke_hindi < self.LATELY:
+            threading.Thread(target=self.load_hindi, daemon=True, name="friday-hindi").start()
 
     def hindi_idle(self) -> bool:
-        return self.other is not None and time.monotonic() - self.other_used > self.REST
+        return self.other is not None and time.monotonic() - self.other_used > (60 if psutil.virtual_memory().percent > 85 else self.REST)
 
     def drop_hindi(self) -> None:
-        if self.hindi_idle():
-            self.other = None
-            note("hindi model left the memory")
+        with self.loading:
+            if self.hindi_idle():
+                self.other = None
+                note("hindi model left the memory")
 
     def heard_wake_word(self, frame: np.ndarray) -> str:
         """The phrase that was just said, or an empty string.
@@ -209,23 +224,46 @@ class Ears:
         model.decode_stream(stream)
         return stream.result, stream.result.text.strip().strip("\"“”").strip()
 
-    def transcribe(self, audio: np.ndarray, english: bool = False) -> str:
+    def transcribe(self, audio: np.ndarray, english: bool = False, settled: Callable[[], bool] = lambda: True) -> str:
         """The words. The quick English model goes first, and it can tell when it isn't sure. Only then does the
-        slower one listen too, which knows Hindi. english: don't bother with Hindi, as for the wake phrase."""
+        slower one listen too, which knows Hindi. english: don't bother with Hindi, as for the wake phrase.
+        settled: asked before the slow one starts. False means they went on talking, so nobody needs these words any more."""
         result, text = self._write_down(self.stt, audio)
         if english or not (self.knows_hindi or self.other):
             return text
         sure = list(result.ys_log_probs)
         if text and (sure and sum(sure) / len(sure) >= self.SURE and not hindi.sounds_like(text) and not self._left_out(text, audio) or self.known(text)):
             return text
-        if not self.load_hindi():
+        if self.other is None and len(audio) > 1.5 * RATE and not self.loading.locked():  # loading takes seconds, so begin while they are still talking
+            threading.Thread(target=self.load_hindi, daemon=True, name="friday-hindi").start()
+        if not settled() or not self.load_hindi():
             return text
+        said = [self._hindi(part) for part in self._parts(audio)]
+        other = " ".join([*(re.sub(r"[.।,]+$", "", s) for s in said[:-1] if s), said[-1]]).strip()
+        if hindi.has(other) or hindi.sounds_like(other):
+            self.spoke_hindi = time.monotonic()
+        return hindi.tidy(other) or text
+
+    def _hindi(self, audio: np.ndarray) -> str:
         other = self._write_down(self.other, audio)[1]
         if hindi.FOREIGN.search(other):  # on a short word it may guess Chinese, so tell it what to expect
             other = self._write_down(self.other, audio, "Hindi")[1]
         if hindi.FOREIGN.search(other) or re.search(r"(\S+(?: \S+){0,3})(?: \1){3}", other):  # nonsense, or going round in circles
-            return text
-        return hindi.tidy(other) or text
+            return ""
+        return other
+
+    @classmethod
+    def _parts(cls, audio: np.ndarray) -> list[np.ndarray]:
+        """A long sentence in pieces the Hindi model can manage, cut where the voice is quietest."""
+        parts, step = [], RATE // 50
+        while len(audio) > cls.PART * RATE:
+            first, last = cls.PART * RATE // 2, min(cls.PART * RATE, len(audio) - RATE)
+            power = np.add.reduceat(audio[first:last] ** 2, np.arange(0, last - first, step))
+            calm = np.convolve(power, np.ones(8), "valid")  # 0.16 s together, the length of a small pause
+            cut = first + (int(np.argmin(calm)) + 4) * step
+            parts.append(audio[:cut])
+            audio = audio[cut:]
+        return [*parts, audio]
 
     @staticmethod
     def _left_out(text: str, audio: np.ndarray) -> bool:

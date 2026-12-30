@@ -13,7 +13,7 @@ ROOT = Path(tempfile.mkdtemp(prefix="friday-test-"))
 os.environ["HOME"] = os.environ["USERPROFILE"] = str(ROOT)
 os.environ["FRIDAY_HOME"] = str(ROOT / ".friday")
 os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"  # never touch the real keychain
-sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent)]
 
 
 @pytest.fixture
@@ -85,7 +85,8 @@ class Fake:
         self.models = [{"name": "qwen3.5:4b"}]
         self.message, self.wait, self.delay = "no", 40, 0.0
         self.delay_words = 0.0
-        self.server = serve(lambda h: h.reply({"models": self.models, "data": []}), self._post)
+        self.running: list | None = None  # what Ollama has in memory now. None: whatever it has at all
+        self.server = serve(lambda h: h.reply({"models": self.running if self.running is not None and h.path == "/api/ps" else self.models, "data": []}), self._post)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
     def next(self):
@@ -128,6 +129,8 @@ class FakeGroq(Fake):
         if body.get("response_format"):
             return h.reply({"choices": [{"message": {"content": json.dumps({"facts": self.facts})}}]})
         reply, out = self.next(), []
+        if isinstance(reply, dict):  # it stops in the middle
+            return h.reply(b"data: " + json.dumps(reply).encode() + b"\n\n")
         if isinstance(reply, str):
             out = [{"content": (" " if i else "") + w} for i, w in enumerate(reply.split(" "))]
         else:
@@ -136,6 +139,31 @@ class FakeGroq(Fake):
                 out += [{"tool_calls": [{"index": i, "id": f"id{len(self.requests)}{i}", "function": {"name": n, "arguments": a[:6]}}]},
                         {"tool_calls": [{"index": i, "function": {"arguments": a[6:]}}]}]
         h.reply("".join("data: " + json.dumps({"choices": [{"delta": d}]}) + "\n\n" for d in out).encode() + b"data: [DONE]\n\n")
+
+
+class FakeNvidia(FakeGroq):
+    """As strict as NVIDIA's pages say: a field a model doesn't know is refused, and so are retired models. Errors look like the real ones."""
+    KNOWN = {"model", "messages", "tools", "stream", "max_tokens", "temperature", "response_format"}
+    retired: tuple = ()
+
+    def _post(self, h, body):
+        head = body["_headers"]
+        odd = {k for k in body if k != "_headers"} - self.KNOWN - ({"chat_template_kwargs"} if "nemotron" in body["model"] else {"reasoning_effort"} if "glm" in body["model"] else set())
+        odd |= {k for m in body["messages"] for k in m} - {"role", "content", "tool_calls", "tool_call_id"}
+        odd |= {"parameters" for t in body.get("tools", []) if "properties" not in t["function"]["parameters"]}
+        status = self.status(body) if callable(self.status) else self.status
+        if not head["Authorization"].startswith("Bearer nvapi-"):
+            status, self.message = 403, "Authorization failed"
+        elif body["model"] in self.retired:
+            self.requests.append(body)
+            return h.reply({"type": "about:blank", "title": "Gone", "status": 410, "detail": f"The model '{body['model']}' has reached its end of life"}, 410)
+        elif odd and status == 200:
+            self.requests.append(body)
+            return h.reply({"detail": [{"type": "extra_forbidden", "loc": ["body", *sorted(odd)], "msg": "Extra inputs are not permitted", "input": body["messages"][-1]["content"]}]}, 422)
+        if status != 200:
+            self.requests.append(body)
+            return h.reply({"status": status, "title": "Refused", "detail": self.message}, status, retry_after=str(self.wait))
+        super()._post(h, body)
 
 
 class FakeClaude(Fake):
@@ -167,4 +195,4 @@ def _fixture(kind):
     return make
 
 
-ollama, groq, claude = _fixture(FakeOllama), _fixture(FakeGroq), _fixture(FakeClaude)
+ollama, groq, claude, nvidia = _fixture(FakeOllama), _fixture(FakeGroq), _fixture(FakeClaude), _fixture(FakeNvidia)

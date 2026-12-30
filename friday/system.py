@@ -257,6 +257,58 @@ def active_window() -> str:
     return ""
 
 
+def idle_seconds() -> float:
+    """Since your last key press or mouse move. 0 where the system doesn't tell."""
+    if OS != "Windows":
+        return 0.0
+    import ctypes
+
+    last = (ctypes.c_uint32 * 2)(8, 0)
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetTickCount.restype = ctypes.c_uint32
+    return (kernel.GetTickCount() - last[1]) % 2**32 / 1000 if ctypes.WinDLL("user32").GetLastInputInfo(ctypes.byref(last)) else 0.0
+
+
+def _in_a_call() -> bool:
+    """Does another program that is running use the microphone? Windows keeps this list for its privacy settings."""
+    import winreg
+
+    import psutil
+
+    place = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    running = {(p.info["name"] or "").lower() for p in psutil.process_iter(["name"])}
+    for part in (place, place + r"\NonPackaged"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, part) as key:
+                for i in range(winreg.QueryInfoKey(key)[0]):
+                    name = winreg.EnumKey(key, i)
+                    with winreg.OpenKey(key, name) as app:
+                        try:
+                            using = winreg.QueryValueEx(app, "LastUsedTimeStart")[0] and not winreg.QueryValueEx(app, "LastUsedTimeStop")[0]
+                        except OSError:
+                            continue
+                    program = name.split("#")[-1].lower()
+                    if using and not program.startswith("python") and (part == place or program in running):  # python is FRIDAY herself
+                        return True
+        except OSError:
+            continue
+    return False
+
+
+def do_not_disturb() -> bool:
+    """Is the screen locked or all taken by one program, or are you in a call?"""
+    if OS != "Windows":
+        return False
+    import ctypes
+
+    state = ctypes.c_int(5)
+    try:
+        ctypes.WinDLL("shell32").SHQueryUserNotificationState(ctypes.byref(state))
+    except OSError:
+        pass
+    return state.value not in (5, 7) or _in_a_call()  # 5: notices are welcome, 7: a Store app is open
+
+
 SHORTCUTS = {"save": "mod+s", "copy": "mod+c", "paste": "mod+v", "cut": "mod+x", "undo": "mod+z", "redo": "mod+shift+z" if OS == "Darwin" else "mod+y",
              "select all": "mod+a", "find": "mod+f", "new tab": "mod+t", "close tab": "mod+w", "reopen tab": "mod+shift+t", "refresh": "mod+r",
              "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab", "go back": "cmd+[" if OS == "Darwin" else "alt+left", "switch window": "cmd+tab" if OS == "Darwin" else "alt+tab",

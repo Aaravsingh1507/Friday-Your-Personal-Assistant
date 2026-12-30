@@ -76,6 +76,19 @@ class Window:
         self.wanted += 1
         threading.Thread(target=self._hide, daemon=True).start()
 
+    def close(self) -> None:
+        """For good, when she shuts down. The page closes itself too, but a window that hangs would stay."""
+        self.wanted += 1
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+
+            for hwnd in _handles():
+                ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)  # the same as pressing X
+        except Exception as exc:
+            note(f"window: {type(exc).__name__}: {exc}")
+
     def _show(self, turn: int) -> None:
         try:
             with self.lock:
@@ -97,10 +110,18 @@ class Window:
         except Exception as exc:
             note(f"window: {type(exc).__name__}: {exc}")
 
+    EXTRAS = ("component_crx_cache", "extensions_crx_cache", "ProvenanceData", "Edge Wallet", "Edge Shopping", "Edge Entity Extraction", "Subresource Filter")
+
+    def _tidy(self) -> None:
+        """The browser had fetched 400 MB of its own extras into her folder: a wallet, shopping, tools for pictures. Her one page uses none of them."""
+        for name in self.EXTRAS:
+            shutil.rmtree(self.profile / name, ignore_errors=True)
+
     def _open(self) -> None:
         if program := browser():
+            self._tidy()
             system.start([str(program), f"--app={self.link}", f"--user-data-dir={self.profile}", "--window-size=1180,760", "--no-first-run",
-                          "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--hide-crash-restore-bubble",
+                          "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-component-update", "--disable-background-networking", "--disk-cache-size=20000000", "--hide-crash-restore-bubble",
                           "--disable-background-timer-throttling", "--disable-features=CalculateNativeWinOcclusion"])
         else:
             webbrowser.open(self.link)

@@ -17,12 +17,16 @@ SERVICES = frozenset({
     "api.anthropic.com",               # online brain and web answers
     "api.open-meteo.com",              # weather
     "geocoding-api.open-meteo.com",    # finds your city for the weather
+    "calendar.google.com",             # your calendar, only when you have connected it
     "www.youtube.com",                 # finds the video you ask her to play
 })
 MAIL = "imap.gmail.com"    # your inbox, only when you have connected it, on its own secure port
+SEND = "smtp.gmail.com"    # where the mail you approved is handed in, on its own secure port too
+_apps: dict[str, frozenset[str]] = {}  # and the addresses of apps you have connected (see catalog.py)
 _open = False          # only true while online use is switched on
 _known: set[str] = set()   # addresses that came from looking up a service above
 _mail: set[str] = set()    # and those of the inbox
+_post: set[str] = set()    # and those for sending
 _installed = False
 
 
@@ -48,7 +52,7 @@ def _local(host) -> bool:
 
 
 def _service(host) -> bool:
-    return _open and host is not None and _text(host).lower().rstrip(".") in {*SERVICES, MAIL}
+    return _open and host is not None and _text(host).lower().rstrip(".") in {*SERVICES, MAIL, SEND, *(h for hosts in _apps.values() for h in hosts)}
 
 
 def _hook(event: str, args: tuple) -> None:
@@ -56,7 +60,7 @@ def _hook(event: str, args: tuple) -> None:
         address = args[1]
         # Unix sockets use a plain path; those never leave the machine.
         if isinstance(address, tuple) and address and not _local(address[0]):
-            if not (event == "socket.connect" and _open and _text(address[0]) in {443: _known, 993: _mail}.get(address[1], ())):
+            if not (event == "socket.connect" and _open and _text(address[0]) in {443: _known, 993: _mail, 465: _post}.get(address[1], ())):
                 raise OfflineError(f"FRIDAY's network gate blocked a connection to {address[0]}")
     elif event == "socket.bind":
         address = args[1]
@@ -77,7 +81,7 @@ def install() -> None:
     def getaddrinfo(host, port, *args, **kwargs):
         found = lookup(host, port, *args, **kwargs)
         if _service(host):
-            (_mail if _text(host).lower().rstrip(".") == MAIL else _known).update(entry[4][0] for entry in found if ipaddress.ip_address(entry[4][0].split("%")[0]).is_global)
+            {MAIL: _mail, SEND: _post}.get(_text(host).lower().rstrip("."), _known).update(entry[4][0] for entry in found if ipaddress.ip_address(entry[4][0].split("%")[0]).is_global)
         return found
 
     socket.getaddrinfo = getaddrinfo
@@ -95,9 +99,17 @@ def install() -> None:
     _installed = True
 
 
+def allow_app(name: str, hosts: tuple[str, ...]) -> None:
+    """Open the gate for an app you have connected, or close it again with no hosts."""
+    if hosts:
+        _apps[name] = frozenset(hosts)
+    elif _apps.pop(name, None):
+        _known.clear()  # the others are looked up again when they are needed
+
+
 def allow_online(on: bool) -> None:
     global _open
     _open = on
     if not on:
-        _known.clear()
-        _mail.clear()
+        for addresses in (_known, _mail, _post):
+            addresses.clear()

@@ -29,6 +29,7 @@ class Result:
     untrusted: bool = False     # holds text that someone else may have written
     private: bool = False       # said to the user, but never shown to an online brain
     spoken: bool = False        # she has already said it, while it was being worked out
+    told: str = ""              # for a private one: what an online brain hears about it instead
 
 
 @dataclass
@@ -39,6 +40,8 @@ class Plan:
     details: list[str] = field(default_factory=list)
     risk: Risk | None = None    # set when it differs from the tool's own, as in a routine
     opens: bool = False         # one of its steps opens an app
+    aloud: str = ""             # what she reads out before she asks, such as the email she would send
+    redo: bool = False          # "make it shorter" is a fair answer: then she plans it again
 
 
 class Refused(Exception):
@@ -64,7 +67,7 @@ SECRET_NAMES = re.compile(
     r"|id_(rsa|dsa|ecdsa|ed25519).*|credentials(\.json)?|login data|cookies|key4\.db|logins\.json|wallet\.dat"
     r"|.*\.(pem|key|pfx|p12|kdbx?|keystore|jks|ovpn|ppk))$", re.I)
 TOKENS = re.compile(
-    r"sk-[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|xox[abpr]-[\w-]{10,}"
+    r"sk-[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|\bAQ\.[\w-]{30,}|nvapi-[\w-]{20,}|xox[abpr]-[\w-]{10,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk_live_\w{16,}|rk_live_\w{16,}|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?)://[^\s:@/]+:[^\s@/]{4,}@")
 RUNNABLE = {".exe", ".bat", ".cmd", ".com", ".msi", ".msix", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".hta", ".scr", ".pif",
             ".lnk", ".url", ".reg", ".cpl", ".jar", ".sh", ".bash", ".zsh", ".command", ".app", ".scpt", ".workflow", ".pkg", ".dmg",

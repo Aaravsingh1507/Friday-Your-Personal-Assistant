@@ -1,6 +1,8 @@
 """The complete list of things FRIDAY can do. There is no "run a command" tool on purpose."""
 from __future__ import annotations
 
+import asyncio
+import inspect
 import os
 import re
 import shutil
@@ -102,6 +104,9 @@ class Context:
     apps: object = None     # connected apps
     last_file: Path | None = None  # what "this file" means
     mail: object = None     # the emails they were just told about
+    tidied: Callable[[], Plan] | None = None  # takes back her last change in Gmail, if nothing was moved since
+    calendar: object = None  # reads their Google Calendar
+    work: Callable | None = None  # starts a longer job that goes on while they do something else
     out: Callable[[str], None] | None = None  # takes an answer piece by piece, so she can start speaking early
 
 
@@ -247,27 +252,6 @@ def set_timer(ctx: Context, length: str, label: str = "") -> Plan:
         ctx.store.add_timer(label, time.time() + seconds)
         return Result(True, f"Timer set for {length.strip()}.")
     return Plan(f"Start a timer for {length.strip()}", go)
-
-
-@tool(Risk.READ, "Short overview of the day: tasks, late items and battery.")
-def briefing(ctx: Context) -> Result:
-    now = datetime.now()
-    hello = "Good morning" if 4 <= now.hour < 12 else "Good afternoon" if 12 <= now.hour < 17 else "Good evening"
-    tasks = ctx.store.open_tasks()
-    late = [t for t in tasks if t.due and t.due < now.timestamp()]
-    today = [t for t in tasks if t.due and t.due >= now.timestamp() and datetime.fromtimestamp(t.due).date() == now.date()]
-    parts = [f"{hello}, {ctx.settings.user_name}. It's {now.strftime('%A')} {now.day} {now.strftime('%B')}, {now.strftime('%I:%M %p').lstrip('0')}."]
-    if late:
-        parts.append(f"{len(late)} {'is' if len(late) == 1 else 'are'} late: {join([t.title for t in late[:3]])}.")
-    if today:
-        parts.append(f"{'Still due' if late else 'Due'} today: {join([t.title + spoken(datetime.fromtimestamp(t.due)).removeprefix('today') for t in today[:4]])}.")
-    if not late and not today:
-        soon = next((t for t in tasks if t.due), None)
-        parts.append("Nothing due today." + (f" Next up is {soon.title}, {spoken(datetime.fromtimestamp(soon.due))}." if soon else ""))
-    battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
-    if battery and battery.percent < 30 and not battery.power_plugged:
-        parts.append(f"Battery is at {battery.percent:.0f} percent, so plug in soon.")
-    return Result(True, " ".join(parts), {"late": [_line(t) for t in late], "today": [_line(t) for t in today]})
 
 
 # ---------------------------------------------------------------- memory
@@ -484,6 +468,7 @@ def move_all(ctx: Context, title: str, pairs: list[tuple[Path, Path]]) -> int:
     finally:
         if done:
             ctx.store.record_moves(title, done)
+            ctx.tidied = None  # undo is always about the last thing
     return len(done)
 
 
@@ -554,8 +539,10 @@ def organize_folder(ctx: Context, folder: str) -> Plan:
     return Plan(title, go, [f"{k} ({n}): {', '.join(groups[k][:4])}{' …' if n > 4 else ''}" for k, n in counts.most_common()])
 
 
-@tool(Risk.SENSITIVE, "Undo FRIDAY's most recent file move, tidy-up or trash.")
+@tool(Risk.SENSITIVE, "Undo FRIDAY's most recent file move, tidy-up or trash, or her last change to emails.")
 def undo_files(ctx: Context) -> Plan:
+    if ctx.tidied:
+        return ctx.tidied()
     last = ctx.store.last_moves()
     if not last:
         raise Refused("There's nothing to undo.")
@@ -710,20 +697,28 @@ def step_plans(ctx: Context, steps: list[str]) -> list[Plan]:
     plans = []
     for step in steps:
         found = quick.match(step, ctx.guard)
-        if not isinstance(found, tuple) or TOOLS[found[0]].name in ("save_routine", "do_routine", "do_steps"):
+        if not isinstance(found, tuple) or TOOLS[found[0]].name in ("save_routine", "do_routine", "do_steps", "tidy_mail", "look_at_screen", "write_document"):
             raise Refused(f"I don't know how to do \"{step}\" as one of several steps. Use steps like \"open Chrome\" or \"set a timer for 50 minutes\".")
         t = TOOLS[found[0]]
         values = t.clean(found[1])
         if t.risk == Risk.READ:
             if t.online:
                 raise Refused("I can't put a web question inside a routine yet.")
-            title = t.looks.format(**values) if t.looks else t.name.replace("_", " ").capitalize()
+            title = t.looks.format(**values) if t.looks else "Give a briefing" if t.name == "briefing" else t.name.replace("_", " ").capitalize()
             plans.append(Plan(title, lambda t=t, v=values: t.make(ctx, **v), risk=t.risk))
         else:
             plan = t.make(ctx, **values)
             plan.risk, plan.opens = t.risk, t.opens
             plans.append(plan)
     return plans
+
+
+def _do(plan: Plan) -> Result:
+    done = plan.run()
+    return asyncio.run(done) if inspect.iscoroutine(done) else done  # steps run in a thread of their own
+
+
+SEVERAL = "(They heard how each step went. Part of it is private, so you can't see it.)"
 
 
 @tool(Risk.WRITE, "Save a routine.", for_model=False, name="The phrase", steps="Steps, one per line")
@@ -746,11 +741,10 @@ def do_routine(ctx: Context, name: str, steps: str) -> Plan:
     def go() -> Result:
         done = []
         for p in plans:
-            result = p.run()
-            done.append(result.say)
+            done.append(result := _do(p))
             if not result.ok:
                 return Result(False, f"I stopped at \"{p.title}\". {result.say}")
-        return Result(True, " ".join(done))
+        return Result(True, " ".join(r.say for r in done), private=any(r.private for r in done), told=SEVERAL)
     return Plan(f"Run \"{name}\"", go, [p.title for p in plans], risk=max(p.risk for p in plans), opens=any(p.opens for p in plans))
 
 
@@ -760,6 +754,6 @@ def do_steps(ctx: Context, steps: str) -> Plan:
     titles = [p.title[0].lower() + p.title[1:] for p in plans]
 
     def go() -> Result:
-        said = [p.run() for p in plans]
-        return Result(all(r.ok for r in said), " ".join(r.say for r in said))
+        said = [_do(p) for p in plans]
+        return Result(all(r.ok for r in said), " ".join(r.say for r in said), private=any(r.private for r in said), told=SEVERAL)
     return Plan((lambda t: t[0].upper() + t[1:])(join(titles)), go, [p.title for p in plans], risk=max(p.risk for p in plans), opens=any(p.opens for p in plans))

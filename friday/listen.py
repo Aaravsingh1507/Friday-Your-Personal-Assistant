@@ -22,13 +22,18 @@ from .core import Heard
 from .ears import CALLED, FRAME, RATE, STOP_PHRASES, Ears, Gain, VoiceLock
 from .notes import note
 from .policy import PathGuard
-from .voice import Speaker
+from .voice import Speaker, at_rate
 
 FIXED = {"volume", "media", "set_timer", "list_tasks", "take_screenshot", "lock_screen", "laptop_status", "open_app", "shortcut", "briefing"}  # no free words in these, so nothing to mishear
 NOT_SPEECH = {"", "you", "bye", "so", "the", "uh", "um", "hmm", "mm", "mhm", "ah", "oh", "a", "and"}
 HANGING = re.compile(r"\b(?:and|or|but|to|the|a|an|in|on|at|for|with|of|my|then|that|which|because|so|if|um|uh|into|from|by|also)\W*$|,\s*$", re.I)
+LETTERS = re.compile(r"\b(?:dot|underscore|dash|double|triple|at the rate|at the rate of)\W*$|(?:\b[a-z0-9]\b\W*){2,}$", re.I)  # in the middle of an address
 STEP = FRAME / RATE
-FILLERS = {*Speaker.READY.values(), "Still working on it."}
+PAUSE = 1.3      # seconds of quiet after which even an unfinished sentence is over
+STRANGER = 0.25  # below this it is clearly not the owner's voice
+BREATH = 0.2     # a pause between two words is shorter than this
+LONGEST = 28     # seconds. No request is longer; that is a video, or people talking
+FILLERS = {"Still working on it."}
 
 
 def after_her_name(text: str) -> str:
@@ -77,9 +82,14 @@ class Piece:
         self.called = called       # it started with her name; this is her answer if nothing follows
         self.spoken = self.quiet = self.total = 0.0
         self.guess: Future | None = None
+        self.turn = 0              # goes up when they go on after a pause, which makes the guess from before it worthless
+        self.last_sound = time.monotonic()
         self.started = time.monotonic()
         self.trusted = False       # already known to be the owner
         self.over_greeting = False
+        self.over_her = False      # she has paused for this, and goes on if it turns out to be nothing
+        self.sure = False          # that a person spoke, even if there are no words in it
+        self.near: list[np.ndarray] = []  # the moment in which she fell silent: a short "stop" is over by then
         self.after = ""            # what she was saying when they started, since the microphone hears that too
 
     def add(self, frame: np.ndarray, speech: bool) -> None:
@@ -89,28 +99,45 @@ class Piece:
             self.voiced.append(frame)
             self.spoken += STEP
             self.quiet = 0.0
-            self.guess = None      # they went on, so the early guess is out of date
+            self.last_sound = time.monotonic()
+            self.drop_guess()      # they went on, so the early guess is out of date
         else:
             self.quiet += STEP
+
+    def drop_guess(self) -> None:
+        """A guess that is still waiting in line is never started. Without this, the slow Hindi model once worked
+        through hundreds of them, while the real question waited behind them."""
+        self.turn += 1
+        if self.guess:
+            self.guess.cancel()
+        self.guess = None
 
 
 class Listener:
     def __init__(self, settings: Settings, speaker: Speaker, lock: VoiceLock, guard: PathGuard, publish: Callable[[dict], None], *,
                  is_awake: Callable[[], bool], on_wake: Callable[[str, bool], None], on_words: Callable[[str, Heard, bool], None],
                  is_busy: Callable[[], bool] = lambda: False, learning_voice: Callable[[], bool] = lambda: False, asking: Callable[[], bool] = lambda: False,
-                 met: Callable[[], bool] = lambda: True, on_guess: Callable[[str], None] = lambda text: None):
+                 met: Callable[[], bool] = lambda: True, on_guess: Callable[[str], None] = lambda text: None, on_cut: Callable[[], None] = lambda: None,
+                 spelling: Callable[[], bool] = lambda: False):
         self.s, self.speaker, self.lock, self.guard, self.publish = settings, speaker, lock, guard, publish
         self.is_awake, self.on_wake, self.on_words, self.is_busy = is_awake, on_wake, on_words, is_busy
-        self.learning_voice, self.asking, self.met, self.on_guess = learning_voice, asking, met, on_guess
+        self.learning_voice, self.asking, self.met, self.on_guess, self.on_cut, self.spelling = learning_voice, asking, met, on_guess, on_cut, spelling
         self.ears: Ears | None = None
         self.mic_on, self.alive = True, True
         self.level = 0.0
         self.gain = Gain()
         self.piece: Piece | None = None
+        self.late: Piece | None = None                     # a finished sentence whose words are still being written down
         self.state = {"type": "mic", "state": "starting", "text": "Loading her hearing."}
         self.recent: deque[np.ndarray] = deque(maxlen=94)  # 3 s: enough to record her whole name again
         self.over: list[np.ndarray] = []                   # speech heard while she is talking
         self.over_checked = 0
+        self.run = 0                                       # frames of speech in a row while she is talking
+        self.unheard = 0                                   # frames in a row in which she was loud and the microphone heard nothing
+        self.clear = False                                 # you wear earphones: what the microphone hears now is not her
+        self.alarms = 0                                    # how often she paused for nothing since she began
+        self.her_print: np.ndarray | None = None
+        self.usual = 0.3                                   # how much like herself she sounds in this room, once she has listened a little
         self.since_she_began = 0                           # in frames
         self.since_she_ended = 12
         self.tail = 0                                      # frames since her last sound, while its echo may still arrive
@@ -132,7 +159,21 @@ class Listener:
 
     @property
     def someone_talking(self) -> bool:
-        return self.piece is not None and self.piece.spoken > 0.1
+        return self.late is not None or self.piece is not None and self.piece.spoken > 0.1
+
+    def stop(self) -> None:
+        """She is closing. Python waits for work that is still in line, so there must not be any."""
+        self.alive = False
+        self.worker.shutdown(wait=False, cancel_futures=True)
+
+    def _let_go(self) -> None:
+        """Forget what was being said."""
+        if self.piece and self.piece.over_her:
+            self.speaker.go_on()
+        for p in (self.piece, self.late):
+            if p:
+                p.drop_guess()
+        self.piece = self.late = None
 
     def start(self) -> None:
         threading.Thread(target=self._run, daemon=True, name="friday-ears").start()
@@ -152,7 +193,7 @@ class Listener:
         bad: set[str] = set()
         while self.alive:
             if not self.mic_on:
-                self.piece = None
+                self._let_go()
                 self.level = 0.0
                 self._set("muted")
                 while not self.mic_on:
@@ -174,6 +215,8 @@ class Listener:
                 self._listen_to(device, order[device])
                 bad.clear()
             except Exception as exc:
+                if not self.alive:
+                    return
                 note(f"microphone {order[device]}: {type(exc).__name__}: {exc}")
                 bad.add(order[device])
                 self.device = None
@@ -262,26 +305,35 @@ class Listener:
         self.level = float(np.sqrt(np.mean(frame**2)))
         phrase = ears.heard_wake_word(frame)
         self.recent.append(frame)
-        sounding = self.speaker.talking
+        held = self.speaker.held
+        sounding = self.speaker.talking and not held
         self.tail = 0 if sounding else self.tail + 1
-        talking = sounding or time.monotonic() - self.speaker.player.ended < self.speaker.player.late + 0.2
-        if phrase and talking and "friday" in self.speaker.current.lower():
+        talking = sounding or not (held and self.clear) and time.monotonic() - self.speaker.player.ended < self.speaker.player.late + 0.2
+        if phrase and talking and not self.clear and "friday" in self.speaker.current.lower():
             phrase = ""  # that was her own voice
         if phrase and self.learning_voice():
             phrase = ""  # part of a line she asked for
         if phrase in STOP_PHRASES:
             if self.is_awake():
+                self._cut()
                 self._pass_on("stop", Heard(1.0), False)
             return
         if phrase:
             return self._called(phrase)
         if not self.is_awake():
-            self.piece = None
+            self._let_go()
             return self._second_look(frame, talking)
         self.asleep_speech, self.second = [], None
+        if self.late and self.late.guess and self.late.guess.done():
+            done, self.late = self.late, None
+            self._finish(done, *done.guess.result()[:2])
         speech = ears.is_speech(frame)
         if talking:
-            return self._over_her(frame, speech)
+            if not held:
+                return self._over_her(frame, speech)
+            if speech and self.piece:  # the last of her own sound is still in the room, so this is not yet a sentence
+                self.piece.near.append(frame)
+            return
         if self.since_she_began:
             self._after_her(speech)
         self.since_she_ended += 1
@@ -290,6 +342,9 @@ class Listener:
                 self.piece = Piece(list(self.recent)[-min(12, self.since_she_ended):-1])
                 self.piece.add(frame, True)
             return
+        if speech and self.piece.quiet > PAUSE and self.piece.guess and self.late is None:
+            # That sentence was over, only the Hindi model is slow or still loading. What comes now is a new one, perhaps from someone else.
+            self.late, self.piece = self.piece, Piece(list(self.recent)[-12:-1])
         self.piece.add(frame, speech)
         self._follow(self.piece)
 
@@ -300,6 +355,8 @@ class Listener:
         if self.second and self.second.done():
             text, heard, audio = self.second.result()
             self.second = None
+            if quick.goodbye(text, asleep=True):  # she wakes only to check that it was you, and goes
+                return self._called("WAKE UP FRIDAY", audio, "goodbye", heard)
             if m := CALLED.search(text):
                 phrase = "WAKE UP FRIDAY" if re.search(r"up\W", m[0], re.I) else "HELLO FRIDAY"
                 note("woken by the second look")
@@ -341,7 +398,7 @@ class Listener:
             if guest:
                 note(f"woken by a voice that scored {score:.2f}")
         self.guest, self.accepted, self.doubts = guest, 0, 0
-        self.speaker.hush()
+        self._cut()
         more, answer = 0.0, ""
         if self.met():
             hellos = self.speaker.hellos()
@@ -355,7 +412,8 @@ class Listener:
             if not going_on and not rest:
                 self.speaker.instant(answer) or self.speaker.say(answer)
         self.timing["wake"] = time.monotonic() - began
-        self.piece = None
+        self._let_go()
+        self.ears.warm_hindi()
         if going_on and audio is None:
             self.piece = Piece(list(self.recent)[-(94 if more > 0 else 46):], called=answer if self.met() else "Yes?")
             if more > 0:
@@ -367,25 +425,104 @@ class Listener:
             self._pass_on(rest, Heard(heard.score if heard else None, None, heard.seconds if heard else 0, guest), False)
 
     def _over_her(self, frame: np.ndarray, speech: bool) -> None:
-        """Someone speaks while she does. If it is clearly the owner, she stops and listens.
-        The microphone also picks up her own voice, so this needs a learned voice to compare with."""
+        """Someone speaks while she does: she pauses and hears them out, as a person would. With earphones any speech
+        is someone else's. From a loudspeaker the microphone hears her too, so there the sound must have stopped being like her voice."""
+        player = self.speaker.player
+        if self.piece:
+            self.piece.drop_guess()
         self.piece = None
         self.since_she_began += 1
         self.since_she_ended = 0
+        self.unheard = 0 if speech or getattr(player, "level", 0.0) < 0.01 else self.unheard + 1
+        self.clear = self.clear or self.unheard >= 16
         if not speech:
+            self.run = 0
             return
         self.over.append(frame)
-        if not (self.lock.known and self.ears):
+        self.run += 1
+        if self.learning_voice() or self.alarms > 3:
             return
-        if len(self.over) - self.over_checked < 12 or len(self.over) < 18:  # at least 0.6 s, then every 0.4 s
-            return
-        self.over_checked = len(self.over)
-        if self.lock.score(self.ears.voice_print(np.concatenate(self.over[-40:]))) >= 0.48:
-            self.speaker.hush()
-            self.piece = Piece(list(self.recent)[-min(46, len(self.over) + 8):-1])
-            self.piece.add(frame, True)
-            self.piece.spoken, self.piece.trusted, self.piece.after = len(self.over) * STEP, True, self.speaker.current
-            self.over.clear()
+        if self.clear or time.monotonic() - player.ended > player.late + 0.3:  # none of this is her
+            if self.run >= 7 * (1 + self.alarms):  # 0.2 s, and more after each false alarm
+                self._pause(self.run, sure=False)
+        elif len(self.over) >= 14 and len(self.over) - self.over_checked >= 3:
+            self.over_checked = len(self.over)
+            somebody = self._not_her(np.concatenate(self.over[-14:]))  # 0.45 s: longer hides a short word, shorter is too little to compare
+            if somebody > (self.alarms > 1):  # after two pauses for nothing, only for the owner
+                self._pause(0, sure=somebody > 1)
+
+    def _not_her(self, audio: np.ndarray) -> int:
+        """Is someone speaking over her? Alone, she sounds like herself. In a test it never fell
+        below 48% of its usual value. With the owner over her it was 39% at most, even for a short "stop" from a loud speaker.
+        0: only her. 1: somebody. 2: the owner, so even if no words can be made out, she was told something."""
+        assert self.ears
+        sound = self.ears.voice_print(audio)
+        owner = self.lock.score(sound) if self.lock.known else None
+        if owner is not None and owner >= 0.48:
+            return 2
+        if self.her_print is None and (sample := self.speaker.sample()):
+            self.her_print = self.ears.voice_print(at_rate(*sample, RATE))
+        if self.her_print is None:
+            return 0
+        like_her = float(sound @ self.her_print)
+        if like_her > 0.3 and (owner or 0.0) < STRANGER:  # learn how she sounds in this room
+            mixed = 0.9 * self.her_print + 0.1 * sound
+            self.her_print = mixed / (np.linalg.norm(mixed) or 1)
+        if like_her >= max(0.13, 0.44 * self.usual):
+            self.usual += 0.2 * (like_her - self.usual)
+            return 0
+        return 2 if owner is not None and owner >= 0.36 else 1  # alone she never scored above 0.26 as the owner
+
+    def _pause(self, run: int, sure: bool) -> None:
+        self.speaker.hold()
+        p = Piece(list(self.recent)[-min(94, run + 8):-1] if run else [])  # from a loudspeaker, only what comes after her own voice
+        p.over_her, p.sure, p.after = True, sure, "" if run else self.speaker.current
+        p.spoken, p.voiced, p.near = run * STEP, p.frames[-run:] if run else [], [] if run else self.over[-8:]
+        self.piece, self.over, self.over_checked, self.run, self.since_she_began = p, [], 0, 0, 0
+
+    def _cut(self) -> None:
+        """She was interrupted: no more of this answer, also not the part her brain is still writing."""
+        self.on_cut()
+        self.speaker.hush()
+        self.over, self.over_checked, self.run, self.unheard, self.alarms, self.clear, self.since_she_began = [], 0, 0, 0, 0, False, 0
+
+    def _go_on(self) -> None:
+        """It was nothing, so she carries on where she was."""
+        self.speaker.go_on()
+        self.alarms += 1
+        self.over, self.over_checked, self.run, self.since_she_began = [], 0, 0, 1
+
+    def _still_over_her(self, p: Piece) -> bool:
+        """They are still talking after she paused. Once it is surely for her, this is a sentence like any other."""
+        assert self.ears
+        if p.spoken > 0.8 and self.lock.known and self.s.voice_lock and not p.sure and self.lock.score(self.ears.voice_print(np.concatenate(p.voiced))) < STRANGER:
+            self.piece = None  # the television, or other people
+            self._go_on()
+            return False
+        if p.spoken > 1.5:
+            p.over_her = False
+            self._cut()
+        return True
+
+    def _short_word(self, p: Piece) -> bool:
+        """She paused, and then nobody said any more. Was that a "stop", or nothing?"""
+        assert self.ears
+        if p.sure or not p.near:  # with earphones the words were clear, so nothing is nothing
+            return p.sure
+        sound = np.concatenate([*p.near, *p.voiced][:40])
+        if quick.MHM.match(text := without_her_words(self.ears.transcribe(sound, english=True), p.after)):
+            return False
+        if quick.STOP.match(text) or quick.WAIT.match(text) or not self.lock.known:
+            return True
+        return max(self.lock.score(self.ears.voice_print(s)) for s in (sound, np.concatenate(p.near))) >= 0.15  # somebody did speak, and it may have been the owner
+
+    def _worth_stopping(self, p: Piece, text: str, owner: bool) -> bool:
+        said = quick.clean(text)
+        if any(w.match(said) for w in (quick.STOP, quick.WRONG, quick.WAIT, quick.CALLED)) or re.search(r"\bfriday\b", text, re.I):
+            return True  # nobody has to prove who they are to make her stop
+        if quick.MHM.match(text) and not self.asking():
+            return False
+        return p.sure or owner or self._short_word(p)
 
     def _after_her(self, speech: bool) -> None:
         """She has just stopped talking. If that was only her greeting and the owner went straight on over it
@@ -393,7 +530,7 @@ class Listener:
         words said clearly after hers may count."""
         over, began = self.over, self.since_she_began
         spoke = len(over) * STEP
-        self.over, self.over_checked, self.since_she_began = [], 0, 0
+        self.over, self.over_checked, self.since_she_began, self.run, self.unheard, self.alarms, self.clear = [], 0, 0, 0, 0, 0, False
         if speech and self.tail > 2:  # they began to answer the moment she finished, while her echo could still be in the air
             self.piece = Piece(list(self.recent)[-min(94, self.tail):-1])
             self.piece.after, self.piece.spoken = self.speaker.current, min(self.tail, len(over)) * STEP
@@ -409,34 +546,60 @@ class Listener:
         if p.spoken < (0.32 if p.called else 0.15):  # after her name, this is only the end of "Friday"
             if p.quiet > (0.3 if p.called else 0.6):
                 self.piece = None
+                if p.over_her:
+                    self._cut() if self._short_word(p) else self._go_on()
                 if p.called:
                     self.speaker.instant(p.called) or self.speaker.say(p.called)
             return
-        if p.guess is None and (p.quiet >= STEP or p.total > 28):
-            p.guess = self.worker.submit(self._understand, np.concatenate(p.frames), np.concatenate(p.voiced), bool(p.called), p.after)
+        if p.over_her and p.quiet == 0 and not self._still_over_her(p):
+            return
+        if p.guess is None and (p.quiet >= STEP or p.total > LONGEST):
+            p.guess = self.worker.submit(self._understand, p, p.turn, np.concatenate(p.frames), np.concatenate(p.voiced))
+        if p.total > LONGEST:  # take it as it is, and start afresh with whatever comes next
+            if self.late:
+                p.drop_guess()  # not even the one before it is written down yet
+            else:
+                self.late = p
+            self.piece = Piece([])
+            return
         if p.guess and p.guess.done():
             text, heard, patience = p.guess.result()
-            if p.quiet >= patience or p.total > 28:
+            if p.quiet >= patience:
                 self.piece = None
                 self.timing["pause"] = p.quiet + 0.1
                 self._finish(p, text, heard)
 
-    def _understand(self, audio: np.ndarray, voiced: np.ndarray, called: bool, after: str) -> tuple[str, Heard, float]:
-        """Runs beside the listening: the words, whose voice it is, and how long to wait in case they go on."""
+    def _understand(self, p: Piece, turn: int, audio: np.ndarray, voiced: np.ndarray) -> tuple[str, Heard, float]:
+        """Runs beside the listening: whose voice it is, the words, and how long to wait in case they go on."""
         assert self.ears
-        began = time.monotonic()
-        text = self.ears.transcribe(audio)
-        self.timing["words"] = time.monotonic() - began
-        if called:
-            text = after_her_name(text)
-        if after:
-            text = without_her_words(text, after)
         heard = Heard(seconds=len(voiced) / RATE)
+
+        def settled() -> bool:
+            """The slow Hindi model waits until this is a real pause, and not the breath between two words."""
+            pause, until = BREATH if p.total < 8 else 0.5, time.monotonic() + 1
+            while p.turn == turn and p.quiet < pause and p.total <= LONGEST and time.monotonic() < until:
+                time.sleep(0.01)
+            if p.total > LONGEST and not (self.lock.known and self._is_owner(heard)):
+                return False  # a video, or other people: not worth half a minute of work
+            return p.turn == turn
         if self.lock.known or self.learning_voice():
             heard.print = self.ears.voice_print(voiced if len(voiced) > RATE else audio)
             heard.score = self.lock.score(heard.print) if self.lock.known else None
+        began = time.monotonic()
+        # The big Hindi model is not for music or other people. While the owner is talking with her, those are ignored whatever they say.
+        ignored = not p.trusted and self.accepted > 0 and not self.guest and not self._is_owner(heard) and (heard.score or 0.0) < STRANGER
+        text = self.ears.transcribe(audio, english=ignored or self.spelling(), settled=settled)  # letters are clearer to the English model
+        self.timing["words"] = time.monotonic() - began
+        if p.turn != turn:
+            return text, heard, PAUSE  # nobody is waiting for this one
+        if p.called and not quick.goodbye(text):  # in "bye bye Friday" nothing comes after her name, and it is no call
+            text = after_her_name(text)
+        if p.after:
+            text = without_her_words(text, p.after)
         if HANGING.search(text) or hindi.ENDS_OPEN.search(hindi.roman(text)):
-            patience = 1.3
+            patience = PAUSE
+        elif LETTERS.search(text) or self.spelling() and not any(w.match(text) for w in (quick.YES, quick.NO, quick.STOP)):
+            patience = PAUSE  # people stop between letters
         elif quick.is_complete(text, self.guard) or (self.asking() and re.search(r"\d|\b(yes|no)\b", text, re.I)):
             patience = 0.2
         else:
@@ -454,6 +617,13 @@ class Listener:
     def _finish(self, p: Piece, text: str, heard: Heard) -> None:
         owner = self._is_owner(heard)
         said = hindi.loose(text) if hindi.has(text) else text
+        if p.over_her:
+            nothing = re.sub(r"[^\w ]", "", said).strip().lower() in NOT_SPEECH
+            if not (self._short_word(p) if nothing else self._worth_stopping(p, text, owner)):
+                return self._go_on()
+            self._cut()
+            if nothing:
+                return
         if re.sub(r"[^\w ]", "", said).strip().lower() in NOT_SPEECH or (said != text and len(re.sub(r"\W", "", said)) < 3 and not quick.is_complete(text, self.guard)):
             if self.asking() and p.spoken > 0.3 and owner:
                 self.speaker.say("Sorry, I didn't catch your answer.")
@@ -473,6 +643,7 @@ class Listener:
             self.guest = False
         if heard.score is not None and not self.learning_voice() and not p.trusted and not heard.guest:
             self.lock.adapt(heard.print, heard.score)
+        note(f"{heard.seconds:.1f} s of speech, understood {time.monotonic() - p.last_sound:.1f} s after its last sound")
         # They paused, she took it as finished, and they went on: join the two.
         joined = p.started - self.last[0] < 0.9 and self.last[1] and self.is_busy() and not self.speaker.talking and not self.asking()
         self._pass_on(f"{self.last[1].rstrip('.!? ')} {text}" if joined else text, heard, joined)
@@ -484,7 +655,7 @@ class Listener:
         score = heard.score or 0.0
         note(f"a voice scored {score:.2f} over {heard.seconds:.1f} s")
         self.doubts += 1
-        if self.guest or score >= 0.25 or (not self.accepted and self.doubts > 1):
+        if self.guest or score >= STRANGER or (not self.accepted and self.doubts > 1):
             return True
         self.publish({"type": "notice", "text": "I heard another voice and ignored it."})
         if not self.accepted:

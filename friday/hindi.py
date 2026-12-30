@@ -22,6 +22,8 @@ ENGLISH = {
     "mel": "mail", "meil": "mail", "mels": "mails", "imel": "email", "imeil": "email", "imels": "emails", "inboks": "inbox", "volyum": "volume", "valyum": "volume", "taimar": "timer", "taim": "time",
     "minat": "minute", "minats": "minutes", "sekend": "second", "sekand": "second", "skrinshot": "screenshot", "skrin": "screen", "laiptop": "laptop", "laptop": "laptop", "kampyutar": "computer", "baitri": "battery", "baitari": "battery",
     "ple": "play", "opan": "open", "open": "open", "kloz": "close", "kloj": "close", "stop": "stop", "poz": "pause", "poj": "pause", "nekst": "next", "song": "song", "vidiyo": "video", "myuzik": "music", "myujik": "music",
+    "dilit": "delete", "rid": "read", "anrid": "unread", "arkaiv": "archive", "riplai": "reply", "traish": "trash", "netaphliks": "Netflix", "zomaito": "Zomato", "jomaito": "Zomato", "svigi": "Swiggy", "emezan": "Amazon", "emezon": "Amazon",
+    "amezan": "Amazon", "amezon": "Amazon", "flipkart": "Flipkart", "phlipkart": "Flipkart", "linkdin": "LinkedIn", "linkdain": "LinkedIn", "instagram": "Instagram", "petiem": "Paytm",
     "samari": "summary", "samaraiz": "summarize", "samaraij": "summarize", "chek": "check", "lok": "lock", "myut": "mute", "plij": "please", "pliz": "please", "oke": "okay", "yes": "yes", "no": "no", "vedar": "weather",
     "tenprechar": "temperature", "task": "task", "taask": "task", "taisk": "task", "aip": "app", "vaibasait": "website", "projekt": "project", "dilli": "Delhi", "munbi": "Mumbai", "bengluru": "Bengaluru", "kolkata": "Kolkata", "chenni": "Chennai", "jaypur": "Jaipur", "lakhnu": "Lucknow", "haidrabad": "Hyderabad", "pune": "Pune", "fail": "file", "foldar": "folder", "kod": "code", "set": "set"}
 _NUMBERS = {w: n for n, words in {1: "ek", 2: "do", 3: "teen tin", 4: "char chaar", 5: "panch paanch", 6: "chhe chhah chah che", 7: "sat saat", 8: "ath aath", 9: "nau", 10: "das dus", 15: "pandrah pandra", 20: "bis bees",
@@ -117,6 +119,7 @@ SONG = r"(?:gh?an[aeo]|geet|git|songs?|music|video|bhajan)"
 ON = r"(?:pe|par|per|pr|mein|men|me)"
 IS = r"(?:\s+(?:hai|hain|he|h|hua|hue|ho|raha|rahi|rahe|hoga|hogi|rahega|rahegi|kya|na|abhi|aj))*"
 MAILS = r"(?:e-?mails?|mails?|gmail|inbox)"
+TIDY = rf"(?:(?:delete|archive)\s+{DO}|hata{_GO}|mita{_GO}|(?:bin|trash|archive)\s+(?:mein|men|me)\s+dal{_GO})"
 READ = rf"(?:(?:padh|parh|pad){_GO}(?:\s+(?:kar|ke)\s+(?:suna|bata){_GO})?|(?:suna|bata|dikha){_GO}|dekh(?:o|na|lo|kar\s+bata{_GO})|(?:check|read|summari[sz]e)\s+{DO}(?:\s+(?:bata|suna){_GO})?|(?:ki\s+)?summary\s+(?:de|do|dena|dedo|de do|bana{_GO}|bata{_GO}|suna{_GO}))"
 AMOUNT = r"(\d+|adhe|adha|" + "|".join(sorted({_loose(w) for w in _NUMBERS}, key=len, reverse=True)) + r")"
 WHOSE = r"(?:mer[aei]|apn[aei]|hamar[aei]|sar[aei]|sab|sabhi|nay[aei]|nai|unread|kuch|koi|aj\s+k[aei]|is\s+hafte\s+k[aei]|jo|bhi)"
@@ -133,6 +136,10 @@ _COMMANDS: list[tuple[re.Pattern, str | Callable]] = [(re.compile(p), out) for p
     # mail
     (rf"(?:{WHOSE}\s+)*{MAILS}\s+(?:(?:ko|mein|men|me|ka|ki|ke)\s+)?(?:(?:kya|kya\s+kya|sab|sare)\s+)?(?:{READ}|kya(?:\s+(?:aya|ae|aye|likha|naya))?(?:\s+\w+)?{IS}|(?:aya|aye|ae|ai){IS})", lambda m, say: "read my mail" + (" from today" if re.search(r"\baj\b", m[0]) else " from this week" if "hafte" in m[0] else "")),
     (rf"(?!(?:mer|apn|hamar|sar)[aei]\b|(?:aj|kal|sab|sabhi)\b)(.+?)\s+(?:k[aei]|se)\s+(?:(?:aya|aye|ae)\s+(?:hua|hue)\s+)?(?:last\s+|akhri\s+|latest\s+|naya\s+)?{MAILS}\s+(?:(?:mein|men|me|ko)\s+)?(?:{READ}|kya(?:\s+(?:likha|kaha))?{IS})", lambda m, say: f"read the mail from {say(1)}"),
+    (rf"(?:(?:is|us|in|un|ye|yeh|yah|[vw]oh?)\s+)?{MAILS}\s+(?:ko\s+)?{TIDY}", lambda m, say: f"{'archive' if 'archive' in m[0] else 'delete'} that mail"),
+    (rf"(?!(?:mer|apn|hamar|sar)[aei]\b|(?:aj|kal|sab|sabhi)\b)(.+?)\s+(?:k[aei]|se)\s+(?:(?:aya|aye|ae)\s+(?:hua|hue)\s+)?(sar[aei]\s+|sab\s+|sabhi\s+)?{MAILS}\s+(?:ko\s+)?{TIDY}",
+     lambda m, say: f"{'archive' if 'archive' in m[0] else 'delete'} {'all mails' if m[2] else 'the mail'} from {say(1)}"),
+    (rf"(?:{WHOSE}\s+)+{MAILS}\s+(?:ko\s+)?(?:as\s+)?read\s+(?:mark\s+)?{DO}|(?:{WHOSE}\s+)+{MAILS}\s+(?:ko\s+)?mark\s+as\s+read\s+{DO}", "mark all my mails as read"),
     # weather
     (rf"(?:(aj|kal|abhi)\s+)?(?:ka\s+)?(?:(?!aj\b|kal\b)([a-z ]+?)\s+(?:mein|men|me|ka|ki)\s+)?(?:(aj|kal|abhi)\s+)?(?:ka\s+)?(?:mausam|weather|temperature)(?:\s+(?:aj|kal|abhi))?(?:\s+(?:kaisa|kesa|kya|kitna))?(?:\s+bata{_GO})?{IS}",
      lambda m, say: "weather" + (f" in {say(2)}" if m[2] else "") + (" tomorrow" if re.search(r"\bkal\b", m[0]) else " today" if re.search(r"\baj\b", m[0]) else "")),
@@ -159,6 +166,8 @@ _COMMANDS: list[tuple[re.Pattern, str | Callable]] = [(re.compile(p), out) for p
     (rf"(.+?)\s+(?:ko\s+)?(?:bandh?[ai]?\s*{DO}|close\s+{DO})", lambda m, say: _thing(m, say, "close")),
     (rf"(.+?)\s+(?:ko\s+)?{OPEN}", lambda m, say: _thing(m, say, "open")),
     # talking to her
+    (rf"(?:(?:mujhse|mujh\s+se|mere\s+(?:sath|se)|hamesha|ab\s+se|se)\s+)*(hindi|hinglish|english|angre[jz]i)\s+(?:mein|men|me)\s+(?:hi\s+)?(?:bat\s+(?:{DO}|kiya\s+karo)|bol{_GO}|bola\s+karo|(?:jawab|reply|answer)\s+(?:do|de|dena|dijiye|diya\s+karo|{DO}))",
+     lambda m, say: "speak in " + ("english" if m[1][0] in "ea" else "hindi")),
     (rf"(?:phir|fir|dobara|[vw]apas)(?:\s+se)?\s+(?:bol|bata|kah){_GO}|kya\s+(?:bola|kaha)(?:\s+(?:tumne|apne))?", "say that again"),
     (rf"(?:thod[aei]\s+)?(?:dhire|aram\s+se)\s+(?:bol|bat\s+kar){_GO}", "speak slower"),
     (rf"(?:thod[aei]\s+)?(?:tez|tej|jaldi)\s+(?:bol|bat\s+kar){_GO}", "speak faster"),

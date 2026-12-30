@@ -13,6 +13,7 @@ from . import system
 from .brains import trust
 from .config import WORKSPACE
 from .dates import parse_when, spoken
+from .models import speaks_hindi
 from .policy import Plan, Refused, Result, Risk
 from .tools import Context, choice, tool
 
@@ -64,7 +65,7 @@ async def weather(ctx: Context, place: str = "", day: str = "now") -> Result:
 async def ask_web(ctx: Context, question: str) -> Result:
     today = datetime.now().strftime("%A %d %B %Y")
     text = await ctx.brains.search(f"Today is {today}. The user is in {ctx.settings.city or 'India'}. Search the web and answer in at most three short spoken sentences, "  # type: ignore[attr-defined]
-                                   f"plain text, no links or markdown. If sources disagree or you are not sure, say so.\n\nQuestion: {question}")
+                                   f"in {'Hindi, written in Devanagari' if ctx.settings.answer_in == 'hindi' and speaks_hindi() else 'English'}, plain text, no links or markdown. If sources disagree or you are not sure, say so.\n\nQuestion: {question}")
     text = re.sub(r"【[^】]*】|\[\d+\]|\*+", "", text).strip()
     if not text:
         raise Refused("I couldn't find an answer to that.")
@@ -72,7 +73,7 @@ async def ask_web(ctx: Context, question: str) -> Result:
 
 
 # Drafts: she fills them in, you press send.
-@tool(Risk.WRITE, "Open an email draft in Gmail. The user checks it and presses send.", online=True, to="Email address, only if the user gave one?", subject="Subject", body="The full email text")
+@tool(Risk.WRITE, "Open an email draft in Gmail on the screen: when they ask for a draft, or want to add a file. The user checks it and presses send.", online=True, to="Email address, only if the user gave one?", subject="Subject", body="The full email text")
 def draft_email(ctx: Context, subject: str, body: str, to: str = "") -> Plan:
     if to and not re.fullmatch(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", to):
         to = ""

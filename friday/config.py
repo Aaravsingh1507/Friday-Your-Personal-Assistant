@@ -43,8 +43,9 @@ class Settings:
     city: str = ""
     # The brain. Online is used when there is internet and a key; otherwise the local model.
     online: bool = True
-    provider: str = "auto"              # auto | groq | claude
+    provider: str = "auto"              # auto | groq | nvidia | claude
     groq_model: str = "openai/gpt-oss-120b"
+    nvidia_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     claude_model: str = "claude-haiku-5-5"
     model: str = "auto"                 # the offline model, run by Ollama on this laptop
     ollama_url: str = "http://127.0.0.1:11434"
@@ -52,6 +53,7 @@ class Settings:
     # The voice and ears.
     voice: str = "jenny"                # jenny | emma | heart | system
     speech_speed: float = 1.2
+    answer_in: str = "english"          # english | hindi. She understands both either way. "Speak in Hindi" and "speak in English" change it
     speech_model: str = "parakeet"      # parakeet | light (for laptops with little memory) | hindi (Hindi, Hinglish and English)
     sleep_after_seconds: int = 60       # of silence
     hide_when_asleep: bool = True       # her window goes away when she sleeps and comes back when you call
@@ -62,6 +64,7 @@ class Settings:
     ask_before_everything: bool = False  # False: she asks before opening an app and before anything serious. True: before small things too
     voice_lock: bool = True             # after she has learned your voice, only you can give orders
     learn: bool = True
+    speak_up: bool = True               # she tells you by herself about important new mail and a laptop in trouble
     approval_timeout_seconds: int = 45
     port: int = 4774
 
@@ -71,10 +74,11 @@ class Settings:
             raise ValueError("ollama_url must point at this laptop, for example http://127.0.0.1:11434")
         if is_cloud_model(self.model):
             raise ValueError(f"{self.model} is a cloud model. The offline model must run on this laptop.")
-        if self.provider not in ("auto", "groq", "claude"):
-            raise ValueError("provider must be auto, groq or claude")
+        if self.provider not in ("auto", "groq", "nvidia", "claude"):
+            raise ValueError("provider must be auto, groq, nvidia or claude")
         if not 1024 <= int(self.port) <= 65535:
             raise ValueError("port must be between 1024 and 65535")
+        self.answer_in = "hindi" if str(self.answer_in).lower() in ("hindi", "hinglish") else "english"
         self.sleep_after_seconds = min(600, max(10, int(self.sleep_after_seconds)))
         self.speech_speed = min(1.6, max(0.7, float(self.speech_speed)))
         return self

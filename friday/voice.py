@@ -22,6 +22,7 @@ from .models import HINDI_VOICE, KOKORO, VOICES, speaks_hindi, verify
 def for_speech(text: str) -> str:
     text = re.sub(r"https?://(?:www\.)?([^/\s]+)\S*", r"\1", text)
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"[*(\[](?:\w+ly )?(?:smil|laugh|chuckl|giggl|sigh|grin|wink|nod|paus|blush|gasp|whisper|shrug)\w*(?: \w+){0,2}[*)\]]", " ", text, flags=re.I)  # feelings are for her tone, not for reading out
     text = re.sub(r"[*_`#>|~]+", " ", text)
     text = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", "", text)
     text = re.sub(r"\.(py|js|ts|tsx|jsx|json|html|css|md|cpp|env)\b", lambda m: " dot " + (m[1] if len(m[1]) > 3 or m[1] in ("json", "env") else " ".join(m[1])), text)
@@ -38,6 +39,27 @@ def chime(name: str, rate: int) -> np.ndarray:
         i = int(rate * at)
         out[i:i + len(tone)] += tone[:len(out) - i].astype(np.float32)
     return out
+
+
+# How a feeling sounds: speed, pitch, loudness. Small steps, because big ones sound like a cartoon. It costs no memory: it is the same voice.
+MOODS = {"sorry": (0.93, 0.972, 0.92), "careful": (0.95, 0.985, 1.0), "glad": (1.05, 1.035, 1.06), "curious": (1.0, 1.018, 1.0), "": (1.0, 1.0, 1.0)}
+FEELINGS = [(m, re.compile(p, re.I)) for m, p in (
+    ("sorry", r"\bsorry\b|unfortunately|i'm afraid|bad news|oh no\b|that hurts|\b(?:sounds|must be|that's) (?:rough|hard|tough|awful|sad)|\bi could(?:n't| not) (?!be )|\bi can(?:'t|not) (?!wait)|didn't work|went wrong|failed|miss (?:you|him|her|them)|माफ़|अफ़सोस"),
+    ("careful", r"careful|watch out|warning|overdue|running (?:low|out)|battery (?:is )?(?:low|at \d\b)|suspicious|not safe|take care|get some (?:rest|sleep)|take a (?:break|breath)|ध्यान"),
+    ("glad", r"!\s*$|\b(?:great|lovely|wonderful|brilliant|amazing|awesome|perfect|congratulations|congrats|well done|good news|proud|glad|happy|love (?:it|that|this)|nice (?:one|work)|yay|haha)\b|बढ़िया|शाबाश"),
+    ("curious", r"\?\s*$"))]
+
+
+def mood(sentence: str) -> str:
+    return next((name for name, pattern in FEELINGS if pattern.search(sentence)), "")
+
+
+def with_feeling(voice, text: str, speed: float, feeling: str | None = None) -> tuple[np.ndarray, int]:
+    faster, higher, louder = MOODS[mood(text) if feeling is None else feeling]
+    sound, rate = voice.make(text, speed * faster / higher)
+    if higher != 1:  # played a little faster than it was made: higher, and as long as it should be
+        sound = np.interp(np.arange(0, len(sound), higher), np.arange(len(sound)), sound).astype(np.float32)
+    return (np.clip(sound * louder, -1, 1) if louder != 1 else sound), rate
 
 
 class ModelVoice:
@@ -125,6 +147,7 @@ class Player:
         self.ended = 0.0   # when the last sound was handed over
         self.late = 0.1    # how long after that it is really heard
         self.rate = 0
+        self.held = 0.0    # she is silent until then, because someone seems to be speaking to her
         self.stream = None
 
     @property
@@ -134,6 +157,9 @@ class Player:
     def fill(self, out: np.ndarray) -> None:
         """Called by the sound system for every block."""
         out[:] = 0
+        if self.held > time.monotonic():
+            self.level = 0.0
+            return
         done, starts = 0, []
         with self.lock:
             while done < len(out) and self.parts:
@@ -179,12 +205,17 @@ class Player:
     def clear(self) -> None:
         with self.lock:
             self.parts.clear()
-            self.at = 0
+            self.at, self.held = 0, 0.0
+
+    def go_on(self) -> None:
+        """Carry on after a pause, a third of a second earlier, so that no word is lost."""
+        with self.lock:
+            if self.at:
+                self.at = max(1, self.at - self.rate // 3)
+            self.held = 0.0
 
 
 class Speaker:
-    READY = {"moment": "One second.", "looking": "Let me look that up.", "on_it": "On it."}
-
     def __init__(self, settings: Settings, publish: Callable[[dict], None], player: Player | None = None):
         self.s, self.publish = settings, publish
         self.player = player or Player()
@@ -203,7 +234,7 @@ class Speaker:
     # What she can say without a moment's delay
     def hellos(self) -> list[str]:
         name = self.s.user_name
-        return [f"I'm up, {name}.", f"Yes, {name}?", "Right here.", "I'm listening."]
+        return [f"I'm up, {name}.", f"Yes, {name}?", "Right here.", "Hey. What's up?", f"I'm listening, {name}.", "I'm all ears.", "I'm listening."]
 
     def prepare(self) -> None:
         """Make the common answers in advance, and again when your name or her voice changes."""
@@ -218,10 +249,7 @@ class Speaker:
         return True
 
     def sound(self, name: str) -> None:
-        if text := self.READY.get(name):
-            if not self.instant(text):
-                self.say(text)
-        elif self.player.rate:
+        if self.player.rate:
             self._play(chime(name, self.player.rate), "")
 
     def say(self, text: str) -> None:
@@ -237,6 +265,24 @@ class Speaker:
         self.player.clear()
         if isinstance(self.voice, SystemVoice):
             self.voice.stop()
+
+    def hold(self) -> None:
+        """Pause in the middle of the word. At most a few seconds, or a mistake could silence her for good."""
+        self.player.held = time.monotonic() + 8
+        if isinstance(self.voice, SystemVoice):  # that one can't pause
+            self.voice.stop()
+
+    def go_on(self) -> None:
+        self.player.go_on()
+
+    @property
+    def held(self) -> bool:
+        return self.player.held > time.monotonic()
+
+    def sample(self) -> tuple[np.ndarray, int] | None:
+        """A few seconds of her own voice, once her ready-made lines exist."""
+        clips = list(self.clips.values())[:5]
+        return (np.concatenate(clips), self.voice.rate) if clips and isinstance(self.voice, ModelVoice) else None
 
     @property
     def talking(self) -> bool:
@@ -270,9 +316,13 @@ class Speaker:
             self.publish({"type": "notice", "text": f"I can't use the speakers: {exc}"})
 
     def _voice_for(self, text: str) -> tuple[ModelVoice | SystemVoice | None, str]:
-        """Hindi letters need her Hindi voice. Without it, the words are spelled out in English letters."""
+        """Hindi letters need her Hindi voice. Without it, the words are spelled out in English letters.
+        So is a Hindi name or song title in an English sentence: one voice for one sentence."""
         if not hindi.has(text):
             return self.voice, text
+        words = [hindi.has(w) for w in text.split() if re.search(r"\w", w)]
+        if self.s.answer_in == "english" and words and (not words[0] or sum(words) * 2 <= len(words)):
+            return self.voice, hindi.roman(text)
         if self.hindi is None and speaks_hindi():
             try:
                 self.hindi = ModelVoice("hindi")
@@ -283,19 +333,19 @@ class Speaker:
     def _make_clips(self) -> None:
         self._remake.clear()
         if isinstance(self.voice, ModelVoice):
-            wanted = [*self.hellos(), *self.READY.values(), "Okay.", "Done.", "Still working on it.", "I can hear you. Go on.", "Sorry, I didn't catch your answer.", "If I needn't check next time, tell me so.", "To go ahead, read me the number on the screen."]
-            self.clips = {t: self.voice.make(t, self.s.speech_speed)[0] for t in wanted}
+            wanted = [*self.hellos(), "Okay.", "Done.", "Still working on it.", "I can hear you. Go on.", "Sorry, I didn't catch your answer.", "If I needn't check next time, tell me so.", "To go ahead, read me the number on the screen."]
+            self.clips = {t: with_feeling(self.voice, t, self.s.speech_speed)[0] for t in wanted}
 
     def _loop(self) -> None:
         while True:
             turn, text = self.lines.get()
+            self.making = bool(text) and turn == self.round  # also while her voice still loads
             try:
                 self._load()
                 if self._remake.is_set() and self.lines.empty():
                     self._make_clips()
                 if turn != self.round or not text:
                     continue
-                self.making = True
                 voice, aloud = self._voice_for(text)
                 if isinstance(voice, SystemVoice):
                     self.current = text
@@ -304,7 +354,7 @@ class Speaker:
                     voice.play(aloud, self.s.speech_speed)
                     self.player.ended = time.monotonic()
                 else:
-                    sound, rate = voice.make(aloud, self.s.speech_speed)  # type: ignore[union-attr]
+                    sound, rate = with_feeling(voice, aloud, self.s.speech_speed, mood(text))
                     self.player.rate = self.player.rate or rate
                     sound = at_rate(sound, rate, self.player.rate)
                     if turn == self.round:  # nobody interrupted while it was being made

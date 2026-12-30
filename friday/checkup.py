@@ -20,10 +20,11 @@ REPORT = DATA_DIR / "check.txt"
 
 def checkup(settings, listen: bool = True) -> int:
     from . import mic, models, system
-    from .brains import Brains
+    from .brains import KEYS, Brains
     from .crypto import VaultError
-    from .mail import Mailbox
+    from .events import Calendar
     from .policy import Refused
+    from .post import Post
     from .store import Store
 
     lines, fixes, good = [f"FRIDAY check, {time.strftime('%d %B %Y %H:%M')}, {platform.system()} {platform.release()}, Python {sys.version.split()[0]}"], [], True
@@ -110,7 +111,7 @@ def checkup(settings, listen: bool = True) -> int:
 
     async def think() -> None:
         netguard.allow_online(settings.online)
-        b = Brains(settings, {n: store.kept(f"{n}_key") for n in ("groq", "claude")})
+        b = Brains(settings, {n: store.kept(f"{n}_key") for n in KEYS})
         b.connected = settings.online and await b.reachable()
         line(b.connected or None, "Internet", "connected" if b.connected else "she is set to stay offline" if not settings.online else "not connected")
         if not b.remote:
@@ -119,12 +120,23 @@ def checkup(settings, listen: bool = True) -> int:
             local = name == "Ollama"
             line(ok or (None if local and any(x[1] for x in answers) else False), "Offline brain" if local else name, text)
             answers.append((name, ok, text))
+            if name == "Nvidia" and ok:
+                line(None, "Nvidia's free trial", "Nvidia improves its AI with what you ask, so she keeps your files, mail, apps, lists and memories from it")
         if b.connected and (password := store.kept("gmail_password")):
+            box = Post(store.kept("gmail_address"), password)
             try:
-                await asyncio.to_thread(Mailbox(store.kept("gmail_address"), password).test)
+                await asyncio.to_thread(box.test)
                 line(True, "Gmail", "she can read your inbox")
+                await asyncio.to_thread(box.test_sending)
+                line(True, "Sending mail", "ready, and nothing goes out without your OK")
             except Refused as exc:
                 line(False, "Gmail", str(exc))
+        if b.connected and (link := store.kept("calendar_link")):
+            try:
+                await asyncio.to_thread(Calendar.fetch, link)
+                line(True, "Calendar", "she can read it")
+            except Refused as exc:
+                line(False, "Calendar", str(exc))
         if not any(ok for _, ok, _ in answers):
             fixes.append(str(b._sum_up(list(b.problems.values()))) if b.problems else "Add a Groq key, or install Ollama.")
     answers: list = []

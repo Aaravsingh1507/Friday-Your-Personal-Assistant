@@ -62,8 +62,16 @@ blocked(lambda: s2.connect(("203.0.113.9", 993)))
 netguard._mail.add("203.0.113.10")
 s3 = socket.socket(); s3.settimeout(.05); allowed(lambda: s3.connect(("203.0.113.10", 993)))
 blocked(lambda: socket.socket().connect(("203.0.113.10", 443)))
-blocked(lambda: socket.getaddrinfo("smtp.gmail.com", 465))
+netguard._post.add("203.0.113.11")
+s4 = socket.socket(); s4.settimeout(.05); allowed(lambda: s4.connect(("203.0.113.11", 465)))
+for port in (25, 443, 587, 993): blocked(lambda: socket.socket().connect(("203.0.113.11", port)))
+blocked(lambda: socket.socket().connect(("203.0.113.10", 465)))
+blocked(lambda: socket.getaddrinfo("smtp.gmail.com.evil.com", 465))
 blocked(lambda: socket.socket().connect(("203.0.113.9", 80)))
+netguard.allow_app("notion", ("mcp.notion.com",))
+assert netguard._service("mcp.notion.com") and not netguard._service("mcp.notion.com.evil.com") and not netguard._service("notion.com")
+netguard.allow_app("notion", ())
+assert not netguard._service("mcp.notion.com"), "only while it is connected"
 netguard.allow_online(False)
 blocked(lambda: socket.socket().connect(("203.0.113.9", 443)))
 blocked(lambda: socket.getaddrinfo("api.groq.com", 443))
@@ -147,10 +155,13 @@ def test_only_the_settings_file_can_change_how_she_asks():
 
 def test_risky_tools_are_marked():
     import friday.server  # noqa: F401  (registers every tool)
+    from friday import core
 
     for name in ("move_file", "trash_file", "organize_folder", "undo_files", "close_app", "delete_task", "forget", "connect_app", "pull_project"):
         assert TOOLS[name].risk == Risk.SENSITIVE, name
     assert TOOLS["push_project"].risk == Risk.CRITICAL
+    assert TOOLS["read_calendar"].looks and TOOLS["security_check"].looks and TOOLS["write_document"].risk == Risk.WRITE
+    assert TOOLS["look_at_screen"].risk == Risk.READ and TOOLS["look_at_screen"].looks and "look_at_screen" not in core.OPEN_TO_ALL | core.HARMLESS, "a guest can't have your screen read out"
     for name, t in TOOLS.items():
         assert not (t.always and t.risk >= Risk.SENSITIVE), f"{name} must be asked every time"
         assert t.risk != Risk.READ or t.looks or name in {"list_tasks", "briefing", "recall", "laptop_status", "weather", "ask_web", "project_status", "list_projects", "list_connections"}, name
@@ -226,7 +237,7 @@ def test_key_file_is_private(home, store):
 def test_secrets_never_reach_an_online_brain():
     from friday.brains import redact
 
-    for secret in ("sk-ant-" + "a1B2" * 8, "gsk_" + "a1B2" * 8, "ghp_" + "x" * 36, "4111 1111 1111 1111", "2345 6789 0123", "ABCDE1234F",
+    for secret in ("sk-ant-" + "a1B2" * 8, "gsk_" + "a1B2" * 8, "ghp_" + "x" * 36, "nvapi-" + "a1B2_" * 12, "AQ." + "a1B2-" * 10, "4111 1111 1111 1111", "2345 6789 0123", "ABCDE1234F",
                    "password = hunter2hunter", "AKIAABCDEFGHIJKLMNOP", "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"):
         assert "[removed]" in redact(f"see {secret} here") and secret not in redact(f"see {secret} here"), secret
     for fine in ("call me on Friday at 5", "2026-12-30 17:00", "my roll number is 42", "the password reset page"):

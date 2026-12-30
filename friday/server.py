@@ -20,7 +20,8 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import mail, netguard, online, projects, system  # noqa: F401  (mail and online register their tools)
+from . import day, events, github, mail, netguard, online, papers, post, projects, sight, system  # noqa: F401  (most of these register their tools)
+from .catalog import READY
 from .config import Settings
 from .core import Friday, Heard
 from .ears import VoiceLock
@@ -33,7 +34,7 @@ WEB = Path(__file__).parent / "web"
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.css": ("app.css", "text/css"), "/app.js": ("app.js", "text/javascript"),
          "/fonts/saira.woff2": ("fonts/saira.woff2", "font/woff2")}
 # Everything the window may change. Folders, permissions rules and the voice lock are not reachable from here.
-UI_SETTINGS = {"voice": str, "speech_speed": float, "sleep_after_seconds": int, "learn": bool, "hide_when_asleep": bool}
+UI_SETTINGS = {"voice": str, "speech_speed": float, "sleep_after_seconds": int, "learn": bool, "hide_when_asleep": bool, "speak_up": bool}
 
 
 class Hub:
@@ -114,7 +115,7 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
 
     listener = Listener(settings, speaker, lock, friday.guard, hub.publish, is_awake=lambda: friday.awake, on_wake=called, on_words=words,
                         is_busy=friday._busy.locked, learning_voice=lambda: bool(friday.meeting and friday.meeting["step"] == "voice"),
-                        asking=lambda: bool(friday._cards), on_guess=guess, met=lambda: bool(store.get_meta("met")))
+                        asking=lambda: bool(friday._cards or friday._fill), spelling=lambda: bool(friday._fill), on_guess=guess, on_cut=friday.cut_off, met=lambda: bool(store.get_meta("met")))
     friday.speak, friday.hush, friday.sound = speaker.say, speaker.hush, speaker.sound
     friday.talking = lambda: speaker.talking
     friday.listening = lambda: listener.someone_talking
@@ -126,7 +127,17 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         friday.need_window = friday.show_window = window.show
         friday.hide_window = lambda: window.hide() if settings.hide_when_asleep else None
     friday.check_ears = listener.check
-    friday.on_quit = on_quit
+    def leave() -> None:
+        """Her window fades and closes first, then she stops."""
+        hub.publish({"type": "bye"})
+
+        def go() -> None:
+            if window:
+                window.close()
+            on_quit()
+        asyncio.get_running_loop().call_later(0.45, go)
+
+    friday.on_quit = leave
 
     def settings_state() -> dict:
         return {"type": "settings", **{k: getattr(settings, k) for k in UI_SETTINGS}, "user_name": settings.user_name, "voices": installed_voices(),
@@ -138,6 +149,9 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
             return {"type": "panel", "name": name, **friday.learner.overview()}
         if name == "permissions":
             return {"type": "panel", "name": name, "allowed": [{"id": a["id"], "text": a["title"]} for a in store.allowed()]}
+        if name == "apps":
+            return {"type": "panel", "name": name, "apps": [{"id": n, "text": w.label, "about": w.about, "state": "on" if n in friday.apps.open else "waiting" if n in friday.apps.signing else ""} for n, w in READY.items()],
+                    "own": [{"id": n, "text": n.title(), "about": "set up in a list on this laptop", "state": "on" if n in friday.apps.open else ""} for n in friday.apps.known()]}
         ok, text = store.verify_log()
         return {"type": "panel", "name": "activity", "ok": ok, "text": text, "entries": store.read_log(80)}
 
@@ -184,6 +198,8 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         kind = m["type"]
         if kind == "decide":
             friday.decide(str(m["id"]), str(m["answer"]))
+        elif kind == "fill":
+            friday.fill(str(m["id"]), str(m["value"]))
         elif kind == "core":  # a click on the rings: wake her, or stop her and let her sleep
             if friday.awake:
                 friday.stop()
@@ -212,6 +228,8 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
             background(friday.tick(int(m["id"])))
         elif kind == "panel":
             outbox.put_nowait(panel(str(m["name"])))
+        elif kind == "app":  # a click on Connect is the yes
+            background(friday.app_button(str(m["name"]), m["on"] is True))
         elif kind == "fact":
             friday.learner.decide_fact(int(m["id"]), m["keep"] is True)
             outbox.put_nowait(panel("learned"))
@@ -240,7 +258,7 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
                 speaker.say(f"Hello {settings.user_name}, this is how I sound now.")
             hub.publish(settings_state())
         elif kind == "quit":
-            on_quit()
+            leave()
 
     def tell(event: dict) -> None:  # a few events need the server to fill them in
         if event["type"] == "settings_changed":
@@ -288,7 +306,7 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         hub.loop = asyncio.get_running_loop()
         netguard.allow_online(settings.online)
         store.log(kind="start")
-        for job in (friday.reminders(), friday.link_watch(), friday.learn_quietly(), friday.sleep_watch(), body(), look_around()):
+        for job in (friday.reminders(), friday.link_watch(), friday.learn_quietly(), friday.sleep_watch(), friday.watch.run(), body(), look_around()):
             background(job)
         if voice_on:
             speaker.prepare()
@@ -297,10 +315,14 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         else:
             listener.state = {"type": "mic", "state": "error", "text": "Voice is off."}
         yield
-        listener.alive = False
+        listener.stop()
         await friday.apps.close()
         for job in list(jobs):
             job.cancel()
+        try:
+            await asyncio.wait_for(friday.brains.local.release(), 2)  # or the big offline brain would stay in memory for minutes after she has gone
+        except asyncio.TimeoutError:
+            pass
         speaker.hush()
         speaker.player.close()
 

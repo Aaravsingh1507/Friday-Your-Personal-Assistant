@@ -126,6 +126,7 @@ class Learner:
         return {"ask": [{"id": p["id"], "text": p["key"]} for p in self.store.learned("fact?")],
                 "facts": [{"id": m["id"], "text": m["text"]} for m in self.store.memories()],
                 "phrases": [{"id": p["id"], "text": f"“{p['key']}”: {p['body']['title']}"} for p in self.store.learned("phrase")],
+                "contacts": [{"id": c["id"], "text": f"{c['key']}: {c['body']['address']}"} for c in self.store.learned("contact") if c["key"] != c["body"]["address"].lower()],
                 "routines": [{"id": r["id"], "text": f"“{r['key']}”: {', then '.join(r['body']['steps'])}"} for r in self.store.learned("routine")],
                 "habits": [{"id": h["title"], "text": f"{h['title']} around {clock(h['minute'] // 15 * 15)}, on {h['days']} days"} for h in self.habits()]}
 
