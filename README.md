@@ -284,7 +284,11 @@ Technical events, without your words, are in `friday.log` in the `.friday` folde
 | Her voice | Piper Jenny or Kokoro, and Piper Priyamvada for Hindi |
 | Offline brain | [Ollama](https://ollama.com) |
 
-Check each model's licence before you publish or sell anything built on this.
+## Licence
+
+The code is under the [MIT licence](LICENSE): use it, change it and share it, as long as you keep the copyright notice.
+
+The speech, voice and brain models are not part of this repo and have their own licences, so check each one before you publish or sell anything built on this. The [Saira font](friday/web/fonts/LICENSE-saira.txt) has its own licence too.
 
 <div align="center">
 <br>
