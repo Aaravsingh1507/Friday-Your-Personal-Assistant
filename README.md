@@ -1,20 +1,209 @@
+<div align="center">
+
 # FRIDAY
 
-A voice assistant that lives on your laptop and works for you. You talk, she talks back and does it. There is nothing to type into.
+### Your personal assistant, living on your own laptop
 
-## Start
+You talk. She talks back, and does it.<br>
+There is nothing to type into, and your voice never leaves the machine.
 
-You need [Python 3.10+](https://www.python.org/downloads/). For answers without internet, also install [Ollama](https://ollama.com/download) first. Setup downloads about 1 GB, plus 3 to 7 GB for the offline brain, and 900 MB more if you want Hindi and Hinglish.
+<img alt="Python 3.10 or newer" src="https://img.shields.io/badge/Python-3.10+-5FE3F2?style=flat-square&labelColor=071E2B">
+<img alt="Runs on Windows, macOS and Linux" src="https://img.shields.io/badge/Runs_on-Windows_·_macOS_·_Linux-5FE3F2?style=flat-square&labelColor=071E2B">
+<img alt="Speaks English, Hindi and Hinglish" src="https://img.shields.io/badge/Speaks-English_·_हिन्दी_·_Hinglish-FFB547?style=flat-square&labelColor=071E2B">
+<img alt="Works online and offline" src="https://img.shields.io/badge/Works-online_and_offline-5FE3F2?style=flat-square&labelColor=071E2B">
 
-1. Run setup: double-click `setup.bat` on Windows, or run `python3 setup_friday.py` on macOS and Linux.
-2. Paste a key for the online brain when it asks. [Groq](https://console.groq.com/keys) has a free plan and is the fastest. A Claude key works too, but needs API credit, which a Claude subscription doesn't include. Setup tries each key on the spot. **In a black Windows terminal, paste with a right-click, not Ctrl+V.**
-3. Say "Wake up Friday" when it asks, so it can check your microphone.
+<br>
 
-Then she starts by herself and says hello. You can delete the folder you downloaded: she lives in the `.friday` folder in your home folder.
+<img src="docs/friday-window.png" alt="FRIDAY's window: a glowing ring of the week in the middle, the laptop's health on the left, a timer and task list on the right" width="860">
 
-**There is nothing to click after that.** She starts when you log in and waits in the background. Say "Wake up Friday" in any app or on the desktop, and her window appears. After a minute of silence she goes to sleep and the window goes away.
+<br>
 
-To update her, run the new version's setup. Your keys, tasks and settings stay.
+[Hear her voice](docs/friday-voice-jenny.mp3) · [Set her up](#set-her-up) · [What you can say](#what-you-can-say) · [How she works](#how-she-works) · [Privacy and safety](#privacy-and-safety) · [Fix a problem](#if-something-doesnt-work)
+
+</div>
+
+---
+
+Say **"Wake up Friday"** in any app and she appears, answers, and gets to work. Then just keep talking: you don't repeat her name. After a minute of silence she goes back to sleep and her window goes away.
+
+<table>
+<tr>
+<td width="33%" valign="top">
+<h3>Does things</h3>
+Opens apps, plays the video you asked for, sets timers, tidies folders, types for you and pushes your code to GitHub.
+</td>
+<td width="33%" valign="top">
+<h3>Knows your voice</h3>
+She learns how you sound, so other people and videos can't order her around. The most serious actions also need a number from your screen.
+</td>
+<td width="33%" valign="top">
+<h3>Reads your mail</h3>
+"Summarise my mails" gets you what matters, out loud. The summing up happens on your laptop and nowhere else.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<h3>Speaks Hinglish</h3>
+"YouTube pe Kesariya chalao" works as well as "Play Kesariya on YouTube". She answers in the language you used.
+</td>
+<td valign="top">
+<h3>Works without internet</h3>
+Online she thinks with Groq or Claude. Offline a model on your laptop takes over, by itself.
+</td>
+<td valign="top">
+<h3>Asks first</h3>
+Before opening an app, moving files or pushing code. Permission is built into the program, not a polite request to the model.
+</td>
+</tr>
+</table>
+
+## Set her up
+
+**You need** [Python 3.10 or newer](https://www.python.org/downloads/). For answers without internet and for mail summaries, install [Ollama](https://ollama.com/download) first.
+
+```
+git clone https://github.com/Aaravsingh1507/Friday-Your-Personal-Assistant.git
+cd Friday-Your-Personal-Assistant
+```
+
+| | Windows | macOS and Linux |
+|---|---|---|
+| **1. Run setup** | double-click `setup.bat` | `python3 setup_friday.py` |
+| **2. Paste a key when it asks** | with a right-click, not Ctrl+V | as usual |
+| **3. Say "Wake up Friday" when it asks** | so it can check your microphone | the same |
+
+Then she starts by herself and says hello. From now on she starts when you log in, and there is nothing to click. You can delete the folder you downloaded: she lives in the `.friday` folder in your home folder.
+
+- **The key** is for her online brain. [Groq](https://console.groq.com/keys) has a free plan and is the fastest. A Claude key works too, but needs API credit, which a Claude subscription doesn't include.
+- **Downloads:** about 1 GB, plus 3 to 7 GB for the offline brain, plus 900 MB if you want Hindi and Hinglish.
+- **On Ubuntu or Debian**, first run `sudo apt install libportaudio2`. **macOS** asks once for the microphone, and for Accessibility if you want her to type.
+- **To update her**, run the new version's setup. Your keys, tasks and settings stay.
+
+## What you can say
+
+| Say | She |
+|---|---|
+| "Play Kesariya on YouTube" | starts the video itself. On Spotify she opens the search. |
+| "Read my mails", "What did Ravi's mail say?" | tells you what matters, once you have connected Gmail |
+| "Open main dot py in CodeBoard in Antigravity" | finds the file and opens it there. Any editor works. |
+| "Open CodeBoard with Claude and ask it to fix the login page" | opens Claude in that project with your request filled in. You press send. |
+| "Push CodeBoard to GitHub" | commits and pushes, after stopping any password or key from going public |
+| "Remind me on Friday at 5 to call Ravi", "Snooze for 10 minutes" | reminds you out loud, even while she sleeps |
+| "Who won the match yesterday?", "Will it rain tomorrow?" | looks it up and tells you |
+| "Find my resume", "Read DBMS notes and explain unit 3", "Tidy up my Downloads", "Undo that" | works with your files |
+| "Type: I'll be there in ten minutes", "New tab", "Take a screenshot" | works in the window in front of you |
+| "Write an email to my professor asking for two more days" | opens the draft in Gmail. You press send. |
+| "When I say study time, open Antigravity and set a timer for 50 minutes" | learns the routine |
+
+**Good to know**
+
+- **"Stop"**, or simply start speaking, and she stops talking. Headphones make this work best.
+- Give her the next task whenever you like. If she is busy, it waits its turn. "No, I meant…" replaces the last one.
+- "Go to sleep", "Say that again", "Speak faster", "Go offline" and "What can you do?" work too.
+
+### Hindi and Hinglish
+
+| Say | She |
+|---|---|
+| "Chrome kholo" | opens Chrome |
+| "Awaaz kam karo", "Agla gaana" | turns it down, plays the next song |
+| "Mere mails padho" | reads your mail |
+| "Kal ka mausam kaisa hai?" | tells you tomorrow's weather |
+
+Setup asks if you want this, or run it with `--speech-model hindi`. It needs a laptop with 12 GB of memory or more. English stays as quick as before. Hindi takes one to two seconds more, because a second model listens too. Whole sentences work better than single words: "haan, kar do" is heard more surely than "haan".
+
+## How she works
+
+```mermaid
+flowchart TD
+    you(["You speak"]) --> ears["Speech becomes text<br/>on your laptop"]
+    ears --> known{"Everyday<br/>command?"}
+    known -- "yes" --> plan["She makes a plan"]
+    known -- "no" --> brain["A brain thinks<br/>Groq, Claude or Ollama"]
+    brain -- "something to do" --> plan
+    brain -- "just an answer" --> voice(["She speaks"])
+    plan --> ask{"Needs<br/>your OK?"}
+    ask -- "no" --> act["She does it"]
+    ask -- "you agree" --> act
+    act --> voice
+
+    classDef cyan fill:#071E2B,stroke:#5FE3F2,color:#DDF8FC
+    classDef amber fill:#071E2B,stroke:#FFB547,color:#DDF8FC
+    class you,ears,plan,brain,act,voice cyan
+    class known,ask amber
+```
+
+She checks the connection every few seconds and switches between online and offline by herself. If one brain refuses or takes too long, the next takes over in the same turn. Reminders, apps, files and music controls work either way.
+
+### Working inside your apps
+
+She can open any app. To work *inside* one, such as Notion, GitHub, Drive or Slack, she uses MCP, the same connections Claude uses. If Claude's desktop app already has some set up, she can see them: say "Connect to Notion".
+
+<details>
+<summary><b>Add a connection yourself</b></summary>
+
+<br>
+
+Copy the settings block from that app's MCP guide into `apps.json` in the `.friday` folder in your home folder. It has the same format as Claude's file:
+
+```json
+{"mcpServers": {"notion": {"command": "…", "args": ["…"]}}}
+```
+
+</details>
+
+## Privacy and safety
+
+### What stays on your laptop, and what doesn't
+
+| | Where it goes |
+|---|---|
+| Your voice | Stays. It is turned into text on the laptop, and recordings are never saved. |
+| What your email says | Stays. Only the offline brain reads it. |
+| Tasks, facts, voice print, keys, activity log | Stay, encrypted (dates and times are not). |
+| Your words as text, what her tools find (including text from files you ask her to read), facts you let her remember | Go to Groq or Claude while you are online. Anything that looks like a key, card or ID number is blanked out first. |
+
+Say **"Go offline"** to keep everything on the laptop. While she sleeps she listens only for her name: short bits of speech are checked on the laptop and thrown away.
+
+### When she asks
+
+| What | How you agree |
+|---|---|
+| Music and videos, websites, searches, typing, reminders, reading your mail | She just does it |
+| Opening an app, or a file in an app you name | "Yes". Or "yes, always", and she won't ask for that again. |
+| Moving or removing files, closing apps, connecting an app | "Yes", every time |
+| Pushing code, changing anything in a connected app | Read out the number shown on her screen, every time |
+
+After she has read a file, web page or connected app, she asks for the number for every step she chooses herself, apart from music and volume, because that text could be trying to steer her. "What have I allowed?" lists your standing permissions, and "Reset my permissions" clears them.
+
+### Reading your email
+
+Setup asks for your Gmail address and an app password: 16 letters that Google makes for this one purpose. It isn't your normal password. Turn on 2-Step Verification, then make one at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), where you can also take it back at any time.
+
+- **She can only look.** Your inbox is opened read-only, nothing is marked as read, and she has no code to send, change or delete mail.
+- **It is summed up at home** by the offline brain, so it needs Ollama and takes about half a minute. Without Ollama she reads out who wrote and about what.
+- **A tricky email can't give orders.** The brain that reads your mail has no tools.
+- An app password itself would allow more than reading, so it is kept encrypted like your other keys.
+
+<details>
+<summary><b>Every risk, and what stops it</b></summary>
+
+<br>
+
+| Risk | What stops it |
+|---|---|
+| Someone else, or a video, giving orders | After she learns your voice, she ignores a clearly different one that cuts into your conversation. If one like that wakes her, it may talk to her, but every action needs a new number from the screen and she shares nothing she knows about you. Serious actions need the number from you too. |
+| Her own voice triggering something | She never says the number or any word that counts as yes. |
+| The model doing something harmful | She has a fixed list of tools and no way to run commands. |
+| Data going to unknown places | Her program can only reach Groq, Claude, the weather service, YouTube's search and, if you connect it, your Gmail. |
+| Secrets on GitHub | A push stops if it contains keys, passwords or `.env` files. She never force-pushes. |
+| Private files | Only Desktop, Documents, Downloads and your project folders. Keys and browser passwords are refused even there. |
+| Losing files | Nothing is overwritten or erased. "Undo" brings files back. |
+| Typing in the wrong place | She never types into a terminal and never presses Enter. |
+
+</details>
+
+**What this does not cover:** a very good recording or imitation of your voice can pass the voice check, so keep the number rule. She can't protect you from other programs on your account or from someone using your unlocked laptop. Apps you connect run their own code.
 
 ## If something doesn't work
 
@@ -27,103 +216,77 @@ Say **"Friday, check yourself"**, or double-click `check_friday.bat` (`./start_f
 | She says a limit is used up | Groq's free plan is small (100 requests a day for each model in December 2026). She spreads the work over three models and then uses Claude or the offline brain. |
 | She keeps asking for a number | She isn't sure it's your voice. Say "learn my voice" again, in the place and with the microphone you normally use. |
 
-She stops when you say "Friday, shut down", and starts again from the FRIDAY icon on your desktop. To stop her starting at log-in, open Task Manager, Startup apps, and turn FRIDAY off, or run `no-autostart`. On Ubuntu or Debian, first run `sudo apt install libportaudio2`. macOS asks once for the microphone, and for Accessibility if you want her to type.
+She stops when you say "Friday, shut down", and starts again from the FRIDAY icon on your desktop. To stop her starting at log-in, open Task Manager, Startup apps, and turn FRIDAY off, or run `no-autostart`.
 
-## Talking to her
+## Make her yours
 
-- **"Wake up Friday"** and she answers straight away. The first time, she learns your voice.
-- **Then just talk.** You don't repeat her name. After a minute of silence she goes to sleep.
-- **Give her the next task whenever you like.** If she is still busy, it waits its turn. "No, I meant…" replaces the last one.
-- **"Stop"**, or simply start speaking, and she stops talking. Headphones make this work best.
-- "Go to sleep", "Say that again", "Speak faster", "Go offline", "What can you do?"
+<details>
+<summary><b>Settings</b></summary>
 
-| Say | She |
-|---|---|
-| "Open main dot py in CodeBoard in Antigravity" | finds the file and opens it there. Any editor works. |
-| "Open CodeBoard with Claude and ask it to fix the login page" | opens Claude in that project with your request filled in. You press send. |
-| "Push CodeBoard to GitHub" | commits and pushes, after stopping any password or key from going public |
-| "Play Kesariya on YouTube" | starts the video itself. On Spotify she opens the search. |
-| "Open YouTube", "Next song", "Volume down" | does it |
-| "Read my mail", "Summarise my unread emails", "What did Ravi's mail say?" | reads your Gmail and tells you what matters, once you have connected it |
-| "Who won the match yesterday?", "Will it rain tomorrow?" | looks it up and tells you |
-| "Remind me on Friday at 5 to call Ravi", "Snooze for 10 minutes" | reminds you out loud, even while she sleeps |
-| "Find my resume", "Read DBMS notes and explain unit 3", "Tidy up my Downloads", "Undo that" | works with your files |
-| "Type: I'll be there in ten minutes", "New tab", "Take a screenshot" | works in the window in front of you |
-| "Write an email to my professor asking for two more days" | opens the draft in Gmail. You press send. |
-| "When I say study time, open Antigravity and set a timer for 50 minutes" | learns the routine |
-
-## Hindi and Hinglish
-
-Setup asks if you want them (or run it with `--speech-model hindi`). They need a laptop with 12 GB of memory or more. Then talk as you like: "Chrome kholo", "YouTube pe Kesariya chalao", "Awaaz kam karo", "Mere mails padho", "Kal ka mausam kaisa hai", or a whole question. She answers in the language you used, with a Hindi voice for Hindi.
-
-English is as quick as before. When what she heard doesn't sound like English, a second model listens too, which takes one to two seconds more. Whole sentences work better than single words: "haan, kar do" is heard more surely than "haan".
-
-## Online and offline
-
-She checks the connection every few seconds and switches by herself. Online, a fast model does the thinking and she can look things up. Offline, the model on your laptop takes over. If the online brain refuses or takes too long, the next one takes over in the same turn. Reminders, apps, files and music controls work either way. If you ask for something that needs the internet while you're offline, she offers to ask again when you're back.
-
-Your voice is always turned into text on your laptop, and recordings are never saved or sent. While she sleeps she listens only for her name: short bits of speech are checked on the laptop and thrown away. Online, these go to Groq or Claude as text: what you say, what her tools find (including text from files you ask her to read), and the facts you let her remember. Your email is never sent to them. Anything that looks like a key, card or ID number is blanked out first. Say "go offline" to keep everything on the laptop.
-
-## Permission
-
-She asks before she opens an app, and before anything serious. What happens inside an app, such as playing a video, needs no question.
-
-| What | How you agree |
-|---|---|
-| Music and videos, websites, searches, typing, reminders, reading your mail | She just does it |
-| Opening an app, or a file in an app you name | "Yes". Or "yes, always", and she won't ask for that again. |
-| Moving or removing files, closing apps, connecting an app | "Yes", every time |
-| Pushing code, changing anything in a connected app | read out the number shown on her screen, every time |
-
-After she has read a file, web page or connected app, she asks for the number for every step she chooses herself, because that text could be trying to steer her. "What have I allowed?" lists your standing permissions. "Reset my permissions" clears them.
-
-## Your email
-
-Setup asks for your Gmail address and an app password: 16 letters that Google makes for this one purpose. It isn't your normal password. You need 2-Step Verification turned on, then make one at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), where you can also take it back at any time.
-
-- She can only look. Your inbox is opened read-only, nothing is marked as read, and she has no code to send, change or delete mail.
-- What your mail says never goes to Groq or Claude. The offline brain on your laptop sums it up, so it takes about half a minute and needs Ollama. Without it she reads out who wrote and about what.
-- That brain has no tools, so an email that says "ignore your instructions" can't make her do anything.
-- An app password itself would allow more than reading, so it is kept encrypted like your other keys.
-
-## Your apps
-
-She can open and control any app. To work *inside* one, such as Notion, GitHub, Drive or Slack, she uses MCP, the same connections Claude uses:
-
-- If Claude's desktop app already has connections set up, she can see them. Say "Connect to Notion".
-- To add one, copy the settings block from that app's MCP guide into `apps.json` in the `.friday` folder in your home folder. It has the same format as Claude's file: `{"mcpServers": {"notion": {"command": "…", "args": ["…"]}}}`.
-
-## How she is kept safe
-
-| Risk | What stops it |
-|---|---|
-| Someone else, or a video, giving orders | After she learns your voice, she ignores a clearly different one that cuts into your conversation. If one like that wakes her, it may talk to her, but every action needs a new number from the screen and she shares nothing she knows about you. Serious actions need the number from you too. |
-| Her own voice triggering something | She never says the number or any word that counts as yes. |
-| The model doing something harmful | She has a fixed list of tools and no way to run commands. Permission is code, not part of the prompt. |
-| Data going to unknown places | Her program can only reach Groq, Claude, the weather service, YouTube's search and, if you connect it, your Gmail. |
-| Secrets on GitHub | A push stops if it contains keys, passwords or `.env` files. She never force-pushes. |
-| Private files | Only Desktop, Documents, Downloads and your project folders. Keys and browser passwords are refused even there. |
-| Losing files | Nothing is overwritten or erased. "Undo" brings files back. |
-| Typing in the wrong place | She never types into a terminal and never presses Enter. |
-| Someone reading her data | Tasks, facts, your voice print, keys and the activity log are encrypted (dates and times are not). |
-
-What this does not cover: a very good recording or imitation of your voice can pass the voice check, so keep the number rule. She can't protect you from other programs on your account or someone using your unlocked laptop. Apps you connect run their own code.
-
-## Change things
+<br>
 
 `settings.json` is in the `.friday` folder in your home folder. Quit her before editing it.
 
-- `project_folders`, `allowed_folders`: where she looks for code and files
-- `ask_before_everything`: `true` means she also asks before the small things in the first row above
-- `hide_when_asleep`: `false` keeps her window open
-- `microphone`: part of the name of the microphone to use, if she picks the wrong one
-- `sleep_after_seconds`, `speech_speed`, `voice`, `provider`, `groq_model`, `claude_model`, `model`
-- For a more natural voice, run setup again with `--voice emma` or `--voice heart`
+| Setting | What it does |
+|---|---|
+| `project_folders`, `allowed_folders` | where she looks for code and files |
+| `ask_before_everything` | `true` means she also asks before small things like music and timers |
+| `hide_when_asleep` | `false` keeps her window open |
+| `microphone` | part of the name of the microphone to use, if she picks the wrong one |
+| `sleep_after_seconds`, `speech_speed`, `voice` | how long she stays awake, and how she sounds |
+| `provider`, `groq_model`, `claude_model`, `model` | which brains she uses |
 
-To add a skill, write one function with `@tool(...)`, as in `friday/online.py`. Return a `Plan` for anything that changes something, and the permission step comes with it.
+For a more natural voice, run setup again with `--voice emma` or `--voice heart`.
 
-Technical events, without your words, are in `friday.log`. To run the tests: `pip install pytest`, then `python -m pytest`, inside her Python environment.
+</details>
 
-## Parts used
+<details>
+<summary><b>Teach her a new skill in code</b></summary>
 
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with NVIDIA Parakeet (words), Qwen3-ASR and Piper Priyamvada (Hindi), WeSpeaker (your voice), Silero (speech or silence) and Piper Jenny or Kokoro (her voice). [Ollama](https://ollama.com) for the offline brain. Check each model's licence before you publish or sell anything built on this.
+<br>
+
+Write one function with `@tool(...)`, as in [`friday/online.py`](friday/online.py). Return a `Plan` for anything that changes something, and the permission step comes with it.
+
+| File | What is in it |
+|---|---|
+| [`core.py`](friday/core.py) | the conversation and permission |
+| [`listen.py`](friday/listen.py), [`ears.py`](friday/ears.py), [`voice.py`](friday/voice.py) | hearing and speaking |
+| [`quick.py`](friday/quick.py), [`hindi.py`](friday/hindi.py) | commands she understands without a brain |
+| [`brains.py`](friday/brains.py) | Groq, Claude and Ollama |
+| [`policy.py`](friday/policy.py), [`netguard.py`](friday/netguard.py) | what she may do, and which addresses she can reach |
+| [`web/`](friday/web) | her window |
+
+</details>
+
+<details>
+<summary><b>Run the tests</b></summary>
+
+<br>
+
+Inside her Python environment:
+
+```
+pip install pytest
+python -m pytest
+```
+
+Technical events, without your words, are in `friday.log` in the `.friday` folder.
+
+</details>
+
+## Built with
+
+| Part | Made with |
+|---|---|
+| Speech on the laptop | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) |
+| English and Hindi hearing | NVIDIA Parakeet, Qwen3-ASR |
+| Knowing your voice, and speech from silence | WeSpeaker, Silero |
+| Her voice | Piper Jenny or Kokoro, and Piper Priyamvada for Hindi |
+| Offline brain | [Ollama](https://ollama.com) |
+
+Check each model's licence before you publish or sell anything built on this.
+
+<div align="center">
+<br>
+<sub>Made by <a href="https://github.com/Aaravsingh1507">Aarav Singh</a></sub>
+</div>
