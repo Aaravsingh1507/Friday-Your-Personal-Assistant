@@ -1,0 +1,9 @@
+# Windows start files need Windows line endings, also in a ZIP download.
+* text=auto
+*.bat text eol=crlf
+*.sh text eol=lf
+*.pyw text
+*.woff2 binary
+*.ico binary
+*.mp3 binary
+*.png binary

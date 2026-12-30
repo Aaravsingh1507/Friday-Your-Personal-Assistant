@@ -1,0 +1,16 @@
+starlette>=1.0,<2
+uvicorn>=0.40,<1
+websockets>=15
+httpx>=0.28,<1
+truststore>=0.10
+psutil>=7,<8
+cryptography>=45
+keyring>=25,<26
+pypdf>=6
+numpy>=2
+sherpa-onnx>=1.13.8,<2   # 2.x can no longer turn text into speech for these voices by itself
+sounddevice>=0.5,<1
+sentencepiece>=0.2
+mcp>=2.4,<3
+mss>=10
+pynput>=1.8; sys_platform != "linux"   # on Linux, setup tries it separately

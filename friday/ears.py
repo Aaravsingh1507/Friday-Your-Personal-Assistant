@@ -1,0 +1,216 @@
+"""Everything that turns sound into meaning, on this laptop: the wake phrase, speech or silence,
+words, and whose voice it is. Audio stays in memory and is never saved or sent."""
+from __future__ import annotations
+
+import base64
+import os
+import re
+from collections import deque
+from typing import Callable
+
+import numpy as np
+
+from . import hindi
+from .models import KWS, SPEECH, VOICE_PRINT, verify
+from .config import MODELS_DIR
+
+RATE = 16000
+FRAME = 512  # 32 ms, the size the speech detector expects
+WAKE_PHRASES = ("WAKE UP FRIDAY", "HELLO FRIDAY", "HEY FRIDAY", "HI FRIDAY")
+STOP_PHRASES = ("FRIDAY STOP", "STOP FRIDAY")
+
+
+# The same phrases as the recogniser may write them. Used as a second look when the quick detector heard nothing.
+CALLED = re.compile(r"\b(?:wake\W*up|we'?re up|make up|week up)\W+(?:my |the )?(?:fri\W?day|fry\W?day|fr[ae]y?day|freddy|frida)\b(?!\W+(?:morning|afternoon|evening|night|at|and|for|with|early|then))"
+                    r"|^\W*(?:hello|hey|hi|hallo|halo|yellow)\W+(?:fri\W?day|fry\W?day|frida)\b(?=\W*$|[,.!?])", re.I)
+
+
+class Gain:
+    """Brings a quiet microphone up to a normal level. Many laptop microphones are ten to thirty times
+    quieter than a headset, and the wake phrase was then missed about half the time."""
+
+    def __init__(self):
+        self.peak = 0.05
+
+    def __call__(self, frame: np.ndarray) -> np.ndarray:
+        self.peak = max(float(np.sqrt(np.mean(frame**2))), self.peak * 0.9985)  # falls by half in 15 seconds
+        by = min(20.0, max(1.0, 0.09 / max(self.peak, 1e-6)))
+        return np.clip(frame * by, -1, 1).astype(np.float32) if by > 1.05 else frame
+
+
+class VoiceLock:
+    """Knows the owner's voice. A print is 256 numbers that describe a voice; it is stored encrypted,
+    and speech cannot be rebuilt from it. This keeps out other people and videos. It is not proof
+    against a good recording of you, which is why serious actions also need a fresh number."""
+
+    LIKELY, SHORT = 0.42, 0.28
+
+    def __init__(self, store):
+        self.store = store
+        self.first = self.now = None
+        if saved := store.kept("voice_print"):
+            both = np.frombuffer(base64.b64decode(saved), dtype=np.float32).reshape(2, -1)
+            self.first, self.now = both[0].copy(), both[1].copy()
+
+    @property
+    def known(self) -> bool:
+        return self.now is not None
+
+    def score(self, print_: np.ndarray) -> float:
+        return float(print_ @ self.now) if self.now is not None else 1.0
+
+    def _save(self) -> None:
+        self.store.keep("voice_print", base64.b64encode(np.stack([self.first, self.now]).astype(np.float32).tobytes()).decode())
+
+    def learn(self, prints: list) -> bool:
+        stack = np.stack(prints)
+        alike = [float(a @ b) for i, a in enumerate(stack) for b in stack[i + 1:]]
+        if min(alike) < 0.35 or np.mean(alike) < 0.45:
+            return False
+        mean = stack.mean(axis=0)
+        self.first = self.now = (mean / np.linalg.norm(mean)).astype(np.float32)
+        self._save()
+        return True
+
+    def adapt(self, print_: np.ndarray, score: float) -> None:
+        """Get used to how you sound over time, but only from speech that is clearly you, and never far from the first lesson."""
+        if self.now is None or score < 0.65:
+            return
+        moved = self.now * 0.97 + print_ * 0.03
+        moved = (moved / np.linalg.norm(moved)).astype(np.float32)
+        if float(moved @ self.first) > 0.85:
+            self.now = moved
+            self._save()
+
+    def forget(self) -> None:
+        self.first = self.now = None
+        self.store.drop("voice_print")
+
+
+class Ears:
+    """The models, loaded once. Each file's fingerprint is checked first."""
+
+    SURE = -0.2  # the English model's average confidence. Hindi speech scores lower, clear English higher
+
+    def __init__(self, speech_model: str):
+        import sentencepiece
+        import sherpa_onnx as so
+
+        def vad(silence: float):
+            c = so.VadModelConfig()
+            c.silero_vad.model = str(verify("silero_vad.onnx"))
+            c.silero_vad.min_silence_duration = silence
+            c.silero_vad.min_speech_duration = 0.08
+            c.sample_rate = RATE
+            return so.VoiceActivityDetector(c, buffer_size_in_seconds=60)
+        self.vad, self.wake_vad = vad(0.1), vad(0.2)
+        self.lead: deque[np.ndarray] = deque(maxlen=16)  # half a second before speech was noticed
+        self.quiet, self.resting = 0, True
+        self.stretch = 0          # frames since this stretch of speech began
+
+        kws = verify(KWS)
+        words = sentencepiece.SentencePieceProcessor(model_file=str(kws / "bpe.model"))
+        keywords = MODELS_DIR / "wake_words.txt"
+        keywords.write_text("".join(" ".join(words.encode(p, out_type=str)) + f" :2.0 #0.1 @{p.replace(' ', '_')}\n" for p in (*WAKE_PHRASES, *STOP_PHRASES)), "utf-8")
+
+        def part(name: str) -> str:
+            return str((sorted(kws.glob(f"{name}-*.int8.onnx")) or sorted(kws.glob(f"{name}-*.onnx")))[0])
+        self.kws = so.KeywordSpotter(tokens=str(kws / "tokens.txt"), encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"),
+                                     keywords_file=str(keywords), num_threads=1, num_trailing_blanks=0)
+        self.kws_stream = self.kws.create_stream()
+
+        self.known: Callable[[str], bool] = lambda text: False  # is this a command that can't mean anything else?
+        self.other = None  # the second model, which knows Hindi
+        if speech_model == "hindi":
+            path = verify(SPEECH["hindi"])
+            self.other = so.OfflineRecognizer.from_qwen3_asr(conv_frontend=str(path / "conv_frontend.onnx"), encoder=str(path / "encoder.int8.onnx"),
+                                                             decoder=str(path / "decoder.int8.onnx"), tokenizer=str(path / "tokenizer"),
+                                                             num_threads=max(4, min(8, (os.cpu_count() or 8) // 2)))
+        path = verify(SPEECH["parakeet" if speech_model == "hindi" else speech_model])
+        if speech_model in ("parakeet", "hindi"):
+            self.stt = so.OfflineRecognizer.from_transducer(encoder=str(path / "encoder.int8.onnx"), decoder=str(path / "decoder.int8.onnx"),
+                                                            joiner=str(path / "joiner.int8.onnx"), tokens=str(path / "tokens.txt"), num_threads=4, model_type="nemo_transducer")
+        else:
+            self.stt = so.OfflineRecognizer.from_moonshine(preprocessor=str(path / "preprocess.onnx"), encoder=str(path / "encode.int8.onnx"),
+                                                           uncached_decoder=str(path / "uncached_decode.int8.onnx"), cached_decoder=str(path / "cached_decode.int8.onnx"),
+                                                           tokens=str(path / "tokens.txt"), num_threads=4)
+        self.prints = so.SpeakerEmbeddingExtractor(so.SpeakerEmbeddingExtractorConfig(model=str(verify(VOICE_PRINT)), num_threads=1))
+        for model in filter(None, (self.stt, self.other)):  # the first run is slow, so do it now
+            self._write_down(model, np.zeros(RATE, np.float32))
+        self.voice_print(np.random.default_rng(0).normal(0, 0.01, RATE).astype(np.float32))
+
+    def heard_wake_word(self, frame: np.ndarray) -> str:
+        """The phrase that was just said, or an empty string.
+
+        The detector rests while the room is quiet and starts fresh with each stretch of
+        speech. On one endless stream it slowly gets worse: it missed about one call in seven."""
+        speaking = self._speech(self.wake_vad, frame)
+        self.quiet = 0 if speaking else self.quiet + 1
+        if speaking and self.resting:
+            self.resting, self.stretch = False, 0
+            self.kws_stream = self.kws.create_stream()
+            for part in (np.zeros(4800, np.float32), *self.lead):
+                self.kws_stream.accept_waveform(RATE, part)
+        self.lead.append(frame)
+        self.stretch += 1
+        if self.resting:
+            return ""
+        self.resting = self.quiet > 30  # about a second
+        self.kws_stream.accept_waveform(RATE, frame)
+        hit = ""
+        while self.kws.is_ready(self.kws_stream):
+            self.kws.decode_stream(self.kws_stream)
+            if found := self.kws.get_result(self.kws_stream):
+                self.kws.reset_stream(self.kws_stream)
+                hit = found.replace("_", " ").upper()
+        return hit
+
+    def is_speech(self, frame: np.ndarray) -> bool:
+        return self._speech(self.vad, frame)
+
+    @staticmethod
+    def _speech(vad, frame: np.ndarray) -> bool:
+        vad.accept_waveform(frame)
+        while not vad.empty():
+            vad.pop()
+        return vad.is_speech_detected()
+
+    @staticmethod
+    def _write_down(model, audio: np.ndarray, language: str = ""):
+        stream = model.create_stream()
+        if language:
+            stream.set_option("language", language)
+        edge = np.zeros(RATE // 4, np.float32)  # very short words are missed without a little room around them
+        stream.accept_waveform(RATE, np.concatenate([edge, audio, edge]))
+        model.decode_stream(stream)
+        return stream.result, stream.result.text.strip().strip("\"“”").strip()
+
+    def transcribe(self, audio: np.ndarray, english: bool = False) -> str:
+        """The words. The quick English model goes first, and it can tell when it isn't sure. Only then does the
+        slower one listen too, which knows Hindi. english: don't bother with Hindi, as for the wake phrase."""
+        result, text = self._write_down(self.stt, audio)
+        if self.other is None or english:
+            return text
+        sure = list(result.ys_log_probs)
+        if text and (sure and sum(sure) / len(sure) >= self.SURE and not hindi.sounds_like(text) and not self._left_out(text, audio) or self.known(text)):
+            return text
+        other = self._write_down(self.other, audio)[1]
+        if hindi.FOREIGN.search(other):  # on a short word it may guess Chinese, so tell it what to expect
+            other = self._write_down(self.other, audio, "Hindi")[1]
+        if hindi.FOREIGN.search(other) or re.search(r"(\S+(?: \S+){0,3})(?: \1){3}", other):  # nonsense, or going round in circles
+            return text
+        return hindi.tidy(other) or text
+
+    @staticmethod
+    def _left_out(text: str, audio: np.ndarray) -> bool:
+        """Far fewer letters than sound: the English model skips the Hindi words it can't place, and is quite sure of the rest."""
+        loud = np.sqrt(np.mean(audio[:len(audio) // 320 * 320].reshape(-1, 320) ** 2, axis=1)) if len(audio) >= 320 else np.zeros(1)
+        seconds = float(np.sum(loud > 0.12 * loud.max())) * 0.02
+        return seconds > 1.0 and len(re.sub(r"\W", "", text)) / seconds < 10
+
+    def voice_print(self, audio: np.ndarray) -> np.ndarray:
+        stream = self.prints.create_stream()
+        stream.accept_waveform(RATE, audio)
+        stream.input_finished()
+        v = np.array(self.prints.compute(stream), dtype=np.float32)
+        return v / (np.linalg.norm(v) or 1)

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>FRIDAY</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke-width='3'%3E%3Crect width='32' height='32' fill='%2303111A'/%3E%3Cpath d='M16 4a12 12 0 0 1 12 12' stroke='%23FFB547'/%3E%3Cpath d='M28 16A12 12 0 1 1 16 4' stroke='%235FE3F2' stroke-dasharray='6 3'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23DDF8FC'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body data-mode="asleep">
+<header>
+  <p id="clock"><b></b><span></span></p>
+  <div id="status"><p id="link"></p><p id="trouble" hidden></p><p id="ear"></p></div>
+</header>
+
+<main>
+  <section id="body" aria-label="This laptop">
+    <h2>Laptop</h2>
+    <dl id="gauges"></dl>
+    <h2 id="done-title" hidden>Just done</h2>
+    <ul id="done"></ul>
+  </section>
+
+  <section id="center">
+    <div id="stage">
+      <canvas id="rings" aria-hidden="true"></canvas>
+      <button type="button" id="core" aria-label="Wake Friday, or send her to sleep"><span id="state" role="status">Starting</span><b id="number" hidden></b></button>
+    </div>
+    <div id="talk">
+      <p id="you" aria-live="off"></p>
+      <p id="her" aria-live="polite"></p>
+      <p id="read" hidden></p>
+    </div>
+    <div id="ask" role="alertdialog" aria-labelledby="ask-title" hidden>
+      <h2 id="ask-title"></h2>
+      <p id="ask-why"></p>
+      <ul id="ask-list"></ul>
+      <div class="answers">
+        <button type="button" id="yes">Yes</button>
+        <button type="button" id="always">Yes, always</button>
+        <button type="button" id="no">No</button>
+        <span id="ask-left"></span>
+      </div>
+    </div>
+  </section>
+
+  <section id="day" aria-label="Your day">
+    <div id="timers"></div>
+    <h2>Your list</h2>
+    <ul id="tasks"></ul>
+  </section>
+</main>
+
+<footer>
+  <p id="caution" hidden>Outside text is in this conversation, so she checks every step with a number.</p>
+  <nav>
+    <button type="button" id="mic">Mute microphone</button>
+    <button type="button" data-panel="learned">Learned</button>
+    <button type="button" data-panel="permissions">Permissions</button>
+    <button type="button" data-panel="activity">Activity</button>
+    <button type="button" id="open-settings">Settings</button>
+    <button type="button" id="quit">Quit</button>
+  </nav>
+</footer>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <h2 id="settings-title" tabindex="-1" autofocus>Settings</h2>
+  <label class="row"><span>Voice</span><select id="set-voice"></select></label>
+  <label class="row"><span>Speaking speed</span><input id="set-speech_speed" type="range" min="0.8" max="1.6" step="0.05"></label>
+  <label class="row"><span>Sleep after silence</span><select id="set-sleep_after_seconds"><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select></label>
+  <label class="row"><span>Hide this window when she sleeps</span><input id="set-hide_when_asleep" type="checkbox"></label>
+  <label class="row"><span>Learn from what we do</span><input id="set-learn" type="checkbox"></label>
+  <button type="button" id="check">Check her hearing and brains</button>
+  <h3>Safety</h3>
+  <p id="safety"></p>
+  <h3>Folders she can use</h3>
+  <ul id="folders"></ul>
+  <p>To change safety rules or folders, quit Friday and edit settings.json in the .friday folder in your home folder. Neither this window, nor a voice, nor the language model can change them.</p>
+  <button type="button" class="close">Done</button>
+</dialog>
+
+<dialog id="panel" aria-labelledby="panel-title">
+  <h2 id="panel-title" tabindex="-1" autofocus></h2>
+  <p id="panel-note"></p>
+  <div id="panel-body"></div>
+  <button type="button" class="close">Done</button>
+</dialog>
+
+<p id="notice" role="alert" hidden></p>
+<script src="/app.js"></script>
+</body>
+</html>
