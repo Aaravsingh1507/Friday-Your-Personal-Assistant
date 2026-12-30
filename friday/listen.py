@@ -121,6 +121,7 @@ class Listener:
         self.accepted = self.doubts = 0                    # since she woke
         self.asleep_speech: list[np.ndarray] = []          # for the second look at the wake phrase
         self.second: Future | None = None
+        self.resting: Future | None = None
         self.device: int | None = None
         self.device_name = ""
         self.sound = False                                 # has this microphone ever carried any sound
@@ -155,6 +156,7 @@ class Listener:
                 self.level = 0.0
                 self._set("muted")
                 while not self.mic_on:
+                    self._save_memory()
                     time.sleep(0.1)
             try:
                 order = {d: mic.name_of(d) for d in mic.choices(self.s.microphone)}
@@ -249,9 +251,14 @@ class Listener:
         return False, self.state["text"] or mic.advice(self.device)
 
     # ------------------------------------------------------------ one frame at a time
+    def _save_memory(self) -> None:
+        if self.ears and self.ears.hindi_idle() and (self.resting is None or self.resting.done()):
+            self.resting = self.worker.submit(self.ears.drop_hindi)  # in line with the listening, never in the middle of it
+
     def hear(self, frame: np.ndarray) -> None:
         ears = self.ears
         assert ears
+        self._save_memory()
         self.level = float(np.sqrt(np.mean(frame**2)))
         phrase = ears.heard_wake_word(frame)
         self.recent.append(frame)

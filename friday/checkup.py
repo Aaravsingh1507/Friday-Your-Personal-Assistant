@@ -48,6 +48,11 @@ def checkup(settings, listen: bool = True) -> int:
 
         ears = Ears(settings.speech_model)
         line(True, "Hearing", f"loaded, {settings.speech_model}")
+        if settings.speech_model == "hindi":
+            if ears.load_hindi():
+                line(True, "Hindi", "its model loads")
+            else:
+                line(False, "Hindi", "its model didn't load", "Run setup again. Until then she understands English only.")
     except Exception as exc:
         line(False, "Hearing", str(exc), "Run setup again.")
     if told := mic.blocked():

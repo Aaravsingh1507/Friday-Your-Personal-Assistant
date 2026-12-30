@@ -212,12 +212,22 @@ class Friday:
             self.wake("SETUP")
 
     async def _get_ready(self) -> None:
-        """Open the line to the online brain now, so the first answer doesn't wait for it."""
+        """Open the line to the online brain now, or load the offline one, so the first answer doesn't wait for it."""
         brain = self.brains.current
         try:
-            if brain.online:
+            if self.brains.alone:
+                await self._warm()
+            elif brain.online:
                 await brain.http.get("/models" if brain.name == "Groq" else "/v1/models", headers=brain.head)
         except (httpx.HTTPError, OSError):
+            pass
+
+    async def _warm(self) -> None:
+        """Load the offline brain while she is awake and has no other. Asleep or online, that memory is yours."""
+        try:
+            if self.awake and (self.brains.local.model or await self.brains.local.find_model()):
+                await self.brains.local.warm_up(self.system_message, self._tools_for(set()))
+        except (BrainError, httpx.HTTPError, OSError):
             pass
 
     async def sleep_watch(self) -> None:
@@ -639,6 +649,8 @@ class Friday:
             await asyncio.sleep(5)
             if not (self.s.learn and self._heard) or self._busy.locked() or time.time() - self.last_turn < 25 or not self.brains.current.spare:
                 continue  # on a small free plan, every request is kept for your own questions
+            if not self.brains.current.online and not self.brains.alone:
+                continue  # an online brain is only out of breath. That is no reason to load the big offline one
             words, self._heard = self._heard[-12:], []
             self._learning = asyncio.ensure_future(self.learn_facts(words))
             await asyncio.wait({self._learning})
@@ -652,8 +664,8 @@ class Friday:
         prompt = FACT_PROMPT.format(name=self.s.user_name, known=known, messages="\n".join("- " + w for w in words))
         if self.learner.suggest_facts(read_facts(await self.brains.ask_json(prompt, FACT_FORMAT))):
             self.publish({"type": "learned", "text": "Noticed something to remember. Ask: what have you learned?"})
-        if not self.brains.current.online:
-            await self.brains.local.warm_up(self.system_message, self._tools_for(set()))
+        if self.brains.alone:
+            await self._warm()
 
     # ------------------------------------------------------------ the agent loop
     def _now(self, text: str) -> str:
@@ -1110,9 +1122,11 @@ class Friday:
 
     link: dict = {"type": "link", "online": False, "internet": False, "allowed": True, "brain": "", "ok": True, "keys": []}
 
+    _warming: asyncio.Future | None = None
+
     async def link_watch(self) -> None:
         """Checks the connection every few seconds and switches brains by itself."""
-        warm, was = "", None
+        gone, was, was_alone = 0, None, False
         while True:
             now = self.s.online and await self.brains.reachable()
             self.brains.connected = now
@@ -1121,13 +1135,13 @@ class Friday:
                 if now and was is False and self.awake and (later := self.store.learned("later")) and not self._busy.locked():
                     self._say(self._offer_later(later[0]))
                 was = now
-            local = self.brains.local
-            if not self.brains.current.online and local.model and warm != local.model:
-                warm = local.model
-                try:
-                    await local.warm_up(self.system_message, self._tools_for(set()))
-                except (httpx.HTTPError, OSError):
-                    warm = ""
+            gone = gone + 1 if self.brains.alone else 0
+            if gone == 2:  # not for a connection that drops for a moment
+                self._warming = asyncio.ensure_future(self._warm())
+            elif not gone and was_alone and not self._busy.locked():
+                await self.brains.local.release()
+                was_alone = False
+            was_alone = was_alone or bool(gone)
             await asyncio.sleep(6)
 
 

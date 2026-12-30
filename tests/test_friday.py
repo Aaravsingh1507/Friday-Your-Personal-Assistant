@@ -534,6 +534,87 @@ def test_the_hindi_model_listens_only_when_needed(friday, settings):
     assert hears(Model("hey Friday", -0.9), hindi_, english=True) == "hey Friday" and hears(Model("hum", -0.9)) == "hum" and len(hindi_.asked) == 1
 
 
+def test_the_hindi_model_is_only_in_memory_while_it_is_used(monkeypatch):
+    import sherpa_onnx
+
+    from friday import ears as ears_
+    loads = []
+    monkeypatch.setattr(ears_, "verify", lambda name: Path(name))
+    monkeypatch.setattr(sherpa_onnx.OfflineRecognizer, "from_qwen3_asr", lambda **k: loads.append(1) or Model("क्रोम खोलो।"))
+    ears, sound = object.__new__(ears_.Ears), np.ones(8000, np.float32) * 0.1
+    ears.stt, ears.known, ears.knows_hindi = Model("What is a tuple?", -0.05), lambda text: False, True
+    ears.transcribe(sound)
+    assert not loads and not ears.hindi_idle(), "English never needs it"
+    ears.stt = Model("Chrome Hollow what", -0.4)
+    assert ears.transcribe(sound) == ears.transcribe(sound) == "Chrome खोलो।" and len(loads) == 1
+    ears.drop_hindi()
+    assert ears.other, "it stays while you are talking"
+    ears.other_used -= ears.REST + 1
+    assert ears.hindi_idle()
+    ears.drop_hindi()
+    assert ears.other is None and ears.transcribe(sound) == "Chrome खोलो।" and len(loads) == 2
+    ears.other = None
+    monkeypatch.setattr(ears_, "verify", lambda name: 1 / 0)
+    assert ears.transcribe(sound) == "Chrome Hollow what", "without it she still understands English"
+
+
+def test_the_offline_brain_leaves_the_memory(friday, groq, ollama, monkeypatch):
+    posts = []
+    real = friday.brains.local.http.post
+
+    async def post(path, json):
+        posts.append((path, json.get("keep_alive")))
+        return await real(path, json=json)
+    monkeypatch.setattr(friday.brains.local.http, "post", post)
+    friday.awake = True
+
+    async def quick(seconds, real_sleep=asyncio.sleep):
+        await real_sleep(0.02)
+    monkeypatch.setattr(asyncio, "sleep", quick)
+
+    async def watch(internet, until):
+        """internet: whether each check of the connection finds it."""
+        async def reachable():
+            return internet()
+        monkeypatch.setattr(friday.brains, "reachable", reachable)
+        task = asyncio.ensure_future(friday.link_watch())
+        for _ in range(250):
+            if until():
+                break
+            await asyncio.sleep(0)
+        task.cancel()
+
+    async def run():  # in one go, as in real life: a connection belongs to the loop it was made in
+        checks = []
+        await watch(lambda: checks.append(1) or len(checks) != 2, lambda: len(checks) > 12)
+        assert len(checks) > 12 and not posts, "a connection that drops for a moment loads nothing"
+        await watch(lambda: bool(posts), lambda: len(posts) > 1)
+        assert posts == [("/api/chat", "10m"), ("/api/generate", 0)], f"loaded while it is needed, released when the internet is back: {posts}"
+        posts.clear(), checks.clear()
+        friday.awake = False
+        await watch(lambda: checks.append(1), lambda: len(checks) > 12)
+        assert len(checks) > 12 and not posts, "asleep, she needs no brain"
+    asyncio.run(run())
+
+
+def test_a_short_limit_is_waited_for(friday, groq, ollama, monkeypatch):
+    from friday import brains as brains_
+    waits, real = [], asyncio.sleep
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if seconds > 5:
+            groq.status = 200
+            friday.brains.remote[0].rest.clear()
+        await real(0)
+    friday.brains.connected = True
+    groq.status, groq.wait, groq.message, groq.script = 429, 20, "Rate limit reached, tokens per minute", ["Here it is."]
+    monkeypatch.setattr(brains_.asyncio, "sleep", sleep)
+    reply = asyncio.run(friday.brains.chat([{"role": "user", "content": "hi"}], [], lambda piece: None))
+    assert max(waits) > 15 and not ollama.requests, "half a minute of waiting beats loading the big offline brain"
+    assert reply["content"] == "Here it is."
+
+
 def test_names_in_hindi_letters_find_english_mail(friday, gmail, ollama):
     from friday import hindi
 
@@ -1055,6 +1136,9 @@ class FakeEars:
 
     def is_speech(self, f):
         return f[0] > 0.8
+
+    def hindi_idle(self):
+        return False
 
     def transcribe(self, audio, english=False):
         self.heard.append(len(audio))

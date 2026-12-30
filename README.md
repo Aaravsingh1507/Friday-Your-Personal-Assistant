@@ -110,7 +110,7 @@ Then she starts by herself and says hello. From now on she starts when you log i
 | "Mere mails padho" | reads your mail |
 | "Kal ka mausam kaisa hai?" | tells you tomorrow's weather |
 
-Setup asks if you want this, or run it with `--speech-model hindi`. It needs a laptop with 12 GB of memory or more. English stays as quick as before. Hindi takes one to two seconds more, because a second model listens too. Whole sentences work better than single words: "haan, kar do" is heard more surely than "haan".
+Setup asks if you want this, or run it with `--speech-model hindi`. It needs a laptop with 12 GB of memory or more. English stays as quick as before. Hindi takes one to two seconds more, because a second model listens too, and about three seconds more the first time, while that model loads. After five minutes without Hindi it leaves the memory again. Whole sentences work better than single words: "haan, kar do" is heard more surely than "haan".
 
 ## How she works
 
@@ -134,6 +134,16 @@ flowchart TD
 ```
 
 She checks the connection every few seconds and switches between online and offline by herself. If one brain refuses or takes too long, the next takes over in the same turn. Reminders, apps, files and music controls work either way.
+
+### How much memory she takes
+
+| What | Memory | When |
+|---|---|---|
+| Her hearing and voice | 1 to 2 GB | always |
+| Hindi | up to 2.2 GB more | from the first Hindi sentence until five minutes after the last |
+| The offline brain | about 9 GB for the 9B model, less for the 4B one | without internet, and for about two minutes after a mail summary or when no online brain can answer |
+
+If your laptop gets full, close a few browser tabs before asking for a mail summary, or set `model` to `qwen3.5:4b` in her [settings](#make-her-yours) after running `ollama pull qwen3.5:4b`.
 
 ### Working inside your apps
 

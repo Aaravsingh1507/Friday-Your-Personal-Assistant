@@ -403,6 +403,9 @@ class Local:
         self.http = _client(settings.ollama_url, 150, connect=0.7)  # a slow laptop may need a while for the first word
         self.model = ""
         self.plain = False  # True for models that don't know the "think" switch
+        self.alone: Callable[[], bool] = lambda: True  # is it the only brain for now?
+        self.usual = 30.0   # seconds its last answer took
+        self.loaded = False
 
     @property
     def label(self) -> str:
@@ -424,12 +427,22 @@ class Local:
         raise BrainError(f"My offline brain isn't downloaded yet. In a terminal, run: ollama pull {want}", why="missing")
 
     def _body(self, messages: list[dict], tools: list[dict], **extra) -> dict:
-        body = {"model": self.model, "messages": messages, "keep_alive": "30m", "options": {"num_ctx": self.s.context_tokens, "temperature": 0.3}, **extra}
+        self.loaded = True  # it takes up to 9 GB of memory, so it only stays while she really needs it
+        body = {"model": self.model, "messages": messages, "keep_alive": "10m" if self.alone() else "2m", "options": {"num_ctx": self.s.context_tokens, "temperature": 0.3}, **extra}
         if tools:
             body["tools"] = tools
         if not self.plain:
             body["think"] = False
         return body
+
+    async def release(self) -> None:
+        """Give the memory back now, instead of after the usual wait."""
+        if self.loaded and self.model:
+            self.loaded = False
+            try:
+                await self.http.post("/api/generate", json={"model": self.model, "keep_alive": 0})
+            except (httpx.HTTPError, OSError):
+                pass
 
     async def warm_up(self, system: dict, tools: list[dict]) -> None:
         """Load the model and the fixed part of the prompt now, so the first real answer is quick."""
@@ -485,6 +498,7 @@ class Brains:
     def __init__(self, settings: Settings, keys: dict[str, str], urls: dict[str, str] | None = None):
         self.s, self.connected = settings, False
         self.local = Local(settings)
+        self.local.alone = lambda: self.alone
         self.problems: dict[str, BrainError] = {}  # brain: what is wrong with it now
         self.failed_at: dict[str, float] = {}
         self.told = -600.0
@@ -500,6 +514,12 @@ class Brains:
     @property
     def online(self) -> bool:
         return self.s.online and self.connected
+
+    @property
+    def alone(self) -> bool:
+        """Is the offline brain the one that answers for now? Not when an online one only needs a moment."""
+        lasting = ("key", "credit", "day", "model")
+        return not (self.online and any(b.name not in self.problems or self.problems[b.name].why not in lasting for b in self.remote))
 
     def ready(self) -> list:
         """Best first. One that couldn't be reached goes to the back for three minutes: some networks block one of them,
@@ -546,8 +566,8 @@ class Brains:
                     except BrainError as exc:
                         failed.append(exc)
                         break
-                    if not again and min((e.wait for e in failed if e.why == "limit"), default=99) <= 8:
-                        break  # a few seconds of waiting beats a slow answer
+                    if not again and min((e.wait for e in failed if e.why == "limit"), default=99) <= min(30, max(8, self.local.usual)):
+                        break  # waiting a little beats loading a big model for a slow answer
                     if time.monotonic() - self.told > 600:  # once is enough
                         self.told = time.monotonic()
                         on_wait("My online brains aren't answering, so I'm using the offline one. It takes longer.")
@@ -556,6 +576,8 @@ class Brains:
                     message = await self._ask(brain, messages, tools, heard, lambda: spoken)
                     self.problems.pop(brain.name, None)
                     self.used = brain.name
+                    if brain is self.local:
+                        self.local.usual = time.monotonic() - began
                     note(f"answered by {brain.label} in {time.monotonic() - began:.1f} s")
                     return message
                 except BrainError as exc:
