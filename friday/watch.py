@@ -1,4 +1,4 @@
-"""Speaks up by herself: a briefing in the morning, what is next on your calendar, mail that matters,
+"""Speaks up by herself: your day in a few sentences in the morning, what is next on your calendar, mail that matters,
 a break when you have worked too long, and a laptop in trouble.
 
 Mail is looked at the way mail.py does it, read-only, and what she finds is said aloud and never
@@ -19,9 +19,11 @@ import psutil
 
 from . import system
 from .brains import redact
-from .day import briefing, safety, say_safety
+from .day import safety, say_safety
 from .github import github
+from .hackathons import due, hunt
 from .mail import Found, Mail, Mailbox, matters
+from .people import known
 from .policy import Refused
 from .post import out_loud
 from .tools import join, size
@@ -31,7 +33,7 @@ GITHUB_EVERY = 20 * 60    # and at your repositories
 NIGHT = (23, 7)           # from eleven to seven she only speaks up if you are talking to her
 AWAY = 3 * 60             # no key or mouse for this long, and you may not be there to hear it
 PAUSE = 8                 # seconds of silence before she brings up something new
-MORNING = (5, 12)         # the briefing comes when you first use the laptop between these hours
+MORNING = (5, 12)         # your day in short comes when you first use the laptop between these hours
 AHEAD = 10                # minutes before something on your calendar
 LONG, REST = 2 * 3600, 5 * 60  # after two hours without five minutes away from the keys she suggests a break
 LITTLE_DISK, ENOUGH_DISK = 5e9, 8e9
@@ -101,6 +103,8 @@ class Watch:
             return
         if line := await asyncio.to_thread(self.laptop) or await self.unsafe() or tired and self.rest():
             return self.f.announce([line])
+        if self.f.brains.online and not self.f.working() and await asyncio.to_thread(due, self.f.store):
+            self.f.work_on("looking for hackathons", lambda tell: hunt(self.f.ctx, tell))
         if time.time() >= self.next_mail and self.f.brains.online:
             self.next_mail = time.time() + MAIL_EVERY
             if (mails := await self.new_mail()) and not self.f.occupied():
@@ -149,10 +153,7 @@ class Watch:
             return False
         if not f.brains.online and time.monotonic() - self.born < 90:  # the internet may still be on its way
             return False
-        told = await briefing(f.ctx)
-        f.store.set_meta("last_news", str(time.time()))  # she would say the same again when you wake her
-        f.announce([told.say + ("" if f.s.city else " Tell me which city you live in, and I'll add the weather.")], "Good morning. I have your briefing.")
-        f.history += [{"role": "user", "content": "(The morning briefing.)"}, {"role": "assistant", "content": told.told}]
+        await f.start_day("morning")
         return True
 
     def tired(self) -> bool:
@@ -186,7 +187,7 @@ class Watch:
         address, password = store.kept("gmail_address"), store.kept("gmail_password")
         if not address or not password:
             return []
-        people = [c["body"]["address"] for c in store.learned("contact")]
+        people = list(known(store).values())
         box, (was, _, mark) = hashlib.sha256(address.encode()).hexdigest()[:12], (store.get_meta("mail_seen") or "").partition(" ")
         mails, newest = await asyncio.to_thread(Mailbox(address, password).since, int(mark or 0) if was == box else 0, matters(people))
         store.set_meta("mail_seen", f"{box} {newest}")

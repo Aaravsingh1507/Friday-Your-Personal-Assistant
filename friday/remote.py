@@ -1,4 +1,4 @@
-"""Talks to a Friday that is already running on this laptop: call her, or ask her to stop.
+"""Talks to a Friday that is already running on this laptop, or to the small ear that waits after a goodbye: call her, or ask her to stop.
 Plain Python only, so setup can use it before anything is installed."""
 from __future__ import annotations
 
@@ -51,15 +51,57 @@ def tell(kind: str) -> bool:
         return False
 
 
-def stop(wait: float = 12) -> bool:
-    """True when nothing is running any more."""
-    if not running():
+# The small ear has no door of its own on the network. It touches a file every two seconds, and reads orders from it.
+def _flag() -> Path:
+    return data_dir() / "waiting"
+
+
+def waiting() -> bool:
+    try:
+        return time.time() - _flag().stat().st_mtime < 8
+    except OSError:
+        return False
+
+
+def here() -> None:
+    _flag().write_text("here")
+
+
+def ordered() -> str:
+    try:
+        return _flag().read_text().strip()
+    except OSError:
+        return "here"
+
+
+def gone() -> None:
+    _flag().unlink(missing_ok=True)
+
+
+def call() -> bool:
+    if running():
+        return tell("call")
+    if waiting():
+        _flag().write_text("call")
         return True
-    tell("quit")
-    until = time.monotonic() + wait
+    return False
+
+
+def stop(wait: float = 15) -> bool:
+    """True when nothing is running any more."""
+    if not running() and not waiting():
+        return True
+    until, quiet = time.monotonic() + wait, 0
+    asked = False
     while time.monotonic() < until:
-        if not running():
-            time.sleep(1)  # her files are let go a moment later
-            return True
+        if waiting():
+            _flag().write_text("quit")
+            quiet = 0
+        elif running():
+            asked, quiet = asked or tell("quit"), 0
+        else:
+            quiet += 1
+            if quiet > 4:  # her files are let go a moment later, and she could just have been called back
+                return True
         time.sleep(0.3)
     return False

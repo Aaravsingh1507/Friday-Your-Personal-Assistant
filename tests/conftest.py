@@ -1,5 +1,7 @@
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -10,6 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(tempfile.mkdtemp(prefix="friday-test-"))
+atexit.register(shutil.rmtree, ROOT, True)
 os.environ["HOME"] = os.environ["USERPROFILE"] = str(ROOT)
 os.environ["FRIDAY_HOME"] = str(ROOT / ".friday")
 os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"  # never touch the real keychain
@@ -19,12 +22,12 @@ sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent)]
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A fresh home folder with Downloads and Documents, and a fresh data folder."""
-    from friday import config, connect, ears, models, notes, online, policy, tools
+    from friday import config, connect, ears, growth, models, notes, online, policy, tools
 
     for name in ("Downloads", "Documents", "Private", "projects"):
         (tmp_path / name).mkdir()
     data = tmp_path / ".friday"
-    for module in (config, policy, tools, online, connect, models, ears):
+    for module in (config, policy, tools, online, connect, models, ears, growth):
         for attr, value in {"DATA_DIR": data, "WORKSPACE": data / "workspace", "TRASH": data / "trash", "MODELS_DIR": data / "models",
                             "SETTINGS_FILE": data / "settings.json"}.items():
             if hasattr(module, attr):
@@ -38,7 +41,25 @@ def home(tmp_path, monkeypatch):
 def settings(home):
     from friday.config import Settings
 
-    return Settings(allowed_folders=[str(home / "Downloads"), str(home / "Documents")], project_folders=[str(home / "projects")], voice="system")
+    return Settings(allowed_folders=[str(home / "Downloads"), str(home / "Documents")], project_folders=[str(home / "projects")], voice="system", news=False)  # no test reads a real news site
+
+
+@pytest.fixture
+def paper():
+    """The news sites, on this laptop. pages: what each of them sends. asked: which page was asked for, and with what."""
+    def get(h):
+        name = h.path.rsplit("/", 1)[-1]
+        server.asked.append((name, dict(h.headers)))
+        page = server.pages.get(name)
+        if page is None:
+            return h.reply(b"no", 404)
+        if h.headers.get("If-None-Match") == f'"{len(page)}"':
+            return h.reply(b"", 304)
+        h.reply(page if isinstance(page, bytes) else page.encode(), 200, ETag=f'"{len(page)}"')
+    server = serve(get, lambda h, body: h.reply({}, 404))
+    server.asked, server.pages, server.url = [], {}, f"http://127.0.0.1:{server.server_port}"
+    yield server
+    server.shutdown()
 
 
 @pytest.fixture
@@ -84,6 +105,7 @@ class Fake:
         self.script, self.requests, self.facts, self.found, self.status = [], [], [], "", 200
         self.models = [{"name": "qwen3.5:4b"}]
         self.message, self.wait, self.delay = "no", 40, 0.0
+        self.summed = None  # what it makes of the news
         self.delay_words = 0.0
         self.running: list | None = None  # what Ollama has in memory now. None: whatever it has at all
         self.server = serve(lambda h: h.reply({"models": self.running if self.running is not None and h.path == "/api/ps" else self.models, "data": []}), self._post)
@@ -127,7 +149,7 @@ class FakeGroq(Fake):
         if any(t.get("type") == "browser_search" for t in body.get("tools", [])):
             return h.reply({"choices": [{"message": {"content": self.found}}]})
         if body.get("response_format"):
-            return h.reply({"choices": [{"message": {"content": json.dumps({"facts": self.facts})}}]})
+            return h.reply({"choices": [{"message": {"content": json.dumps(self.summed if "news headlines" in json.dumps(body["messages"]) else {"facts": self.facts})}}]})
         reply, out = self.next(), []
         if isinstance(reply, dict):  # it stops in the middle
             return h.reply(b"data: " + json.dumps(reply).encode() + b"\n\n")

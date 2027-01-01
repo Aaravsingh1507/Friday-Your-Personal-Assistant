@@ -16,12 +16,16 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.policy import SMTP
 from email.utils import formatdate
+from typing import Callable
 
 from . import hindi
 from .addresses import WHOLE as ADDRESS
 from .mail import HEAD, KEEP, Mail, Mailbox, search_words, term
 from .netguard import SEND
 from .online import draft_email
+from .people import fits, name_words
+from .people import known as typed_addresses
+from .people import who as typed_in
 from .policy import Plan, Refused, Result, Risk
 from .tools import Context, choice, join, tool
 
@@ -29,7 +33,6 @@ MOST = 100       # mails in one go
 LONGEST = 5000   # letters in one email. She reads all of it out
 NO_REPLY = re.compile(r"^(?:no|do|don)[-_.']?(?:t|not)?[-_.]?reply|^(?:mailer-daemon|postmaster|bounces?)\b", re.I)
 ME = re.compile(r"(?:me|myself|my (?:own )?(?:e?-?mail|gmail|address|inbox|self))", re.I)
-TITLES = {"dr", "mr", "mrs", "ms", "miss", "prof", "professor", "sir", "madam", "ma'am", "maam", "my", "the", "ji", "sahab"}
 MY_NAME = re.compile(r"\[(?:your|my|sender'?s?)(?: (?:full|own))? name\]", re.I)
 GAP = re.compile(r"\[[^\]\n]*[^\W\d][^\]\n]*\]|_{4,}|<(?:your|my|name|insert)[^>\n]*>", re.I)
 GOES_TO = {"archive": "All", "bin": "Trash"}
@@ -40,11 +43,12 @@ ASKED = ("(More than one person or email fits, so they were asked out loud which
 
 
 class Unsure(Refused):
-    """An address that has to be checked first: it was only heard, or she has none for that name. One wrong letter and a stranger gets the mail."""
+    """An address that has to be typed or checked first: it was only heard, or she has none for that name. One wrong letter and a stranger gets the mail.
+    team: several people at once, with the name and address of each as far as she knows them."""
 
-    def __init__(self, said: str, guess: str):
-        super().__init__(f"I need the email address of {said} first." if not guess else "I need to check that address first.")
-        self.said, self.guess = said, guess
+    def __init__(self, said: str, guess: str = "", team: list[dict] | None = None):
+        super().__init__("I need to check that address first." if guess else f"I need the email address of {said} first." if said else "I need their email addresses first.")
+        self.said, self.guess, self.team = said, guess, team
 
 
 @dataclass
@@ -52,21 +56,6 @@ class Person:
     name: str
     address: str
     known: bool = True  # you have written to this address before
-
-
-def name_words(said: str) -> list[str]:
-    return [w for w in (w.strip(".,'\"") for w in said.lower().split()) if w and w not in TITLES]
-
-
-def fits(text: str, said: str) -> int:
-    """2: everything they said is in it, word for word. 1: as the beginning of words, Ravi in ravikumar99. 0: no.
-    Never the middle of a word, or Ma would be Kumar. A name in Hindi letters is tried in English letters too."""
-    words = [w for w in re.split(r"[\s.,:;!?<>()\"'@_+/-]+", text.lower()) if w]
-    ways = [re.split(r"[\s.@_+-]+", " ".join(name_words(way))) for way in (said, *hindi.spellings(said).split(" OR "))]
-    ways = [way for way in ways if way != [""]]
-    if any(all(w in words for w in way) for way in ways):
-        return 2
-    return int(any(all(any(x.startswith(w) for x in words) for w in way) for way in ways))
 
 
 def closest(mails: list[Mail], who: str, about: str) -> list[Mail]:
@@ -85,7 +74,8 @@ def out_loud(address: str) -> str:
 class Post(Mailbox):
     """Your Gmail, with the few changes she may make once you have agreed."""
     names: dict[str, str] = {}  # your own name, as your sent mail shows it
-    contacts: dict[str, str] = {}  # what you say: the address you confirmed for it
+    contacts: dict[str, str] = {}  # what you say: the address you typed or confirmed for it
+    mine: Callable[[str], list[dict]] = staticmethod(lambda said: [])  # the people you typed in who are called that
 
     @staticmethod
     def _folders(box) -> dict[str, str]:
@@ -116,8 +106,12 @@ class Post(Mailbox):
                 part = part.strip("<>\"' ")
                 if ME.fullmatch(part):
                     people.append(Person("yourself", self.address))
-                elif address := self.contacts.get(" ".join(name_words(part))):
-                    people.append(Person(address if "@" in part else part, address))
+                elif mine := self.mine(part):
+                    if len(mine) > 1:
+                        return Result(False, f"Which {part} do you mean? {join([p['name'] for p in mine[:4]])}.", private=True, told=ASKED)
+                    if not mine[0]["email"]:
+                        raise Unsure(part)
+                    people.append(Person(mine[0]["name"] or mine[0]["email"], mine[0]["email"]))
                 elif ADDRESS.fullmatch(part):
                     if part.lower() not in map(str.lower, self.contacts.values()) and not (sent and self._look(box, sent, f"to:({part})", 1, HEAD)[1]):
                         raise Unsure(part, self._like(box, sent, part))
@@ -127,7 +121,7 @@ class Post(Mailbox):
                 else:
                     found, known = self._people(box, sent, part)
                     if not found:
-                        raise Unsure(part, "")
+                        raise Unsure(part)
                     if len(found) > 1:
                         return Result(False, f"I know more than one address for {part}: {join([out_loud(a) for a in list(found)[:4]])}. Which one?", private=True, told=ASKED)
                     address, name = next(iter(found.items()))
@@ -262,7 +256,8 @@ def connected(ctx: Context) -> Post | None:
     if not ctx.brains.online:  # type: ignore[attr-defined]
         raise Refused(OFFLINE)
     post = Post(address, password)
-    post.contacts = {c["key"]: c["body"]["address"] for c in ctx.store.learned("contact")}
+    post.contacts = typed_addresses(ctx.store)
+    post.mine = lambda said: [t for t in ctx.typed if t["heard"] and name_words(t["heard"]) == name_words(said)] or typed_in(ctx.store, said)  # type: ignore[method-assign]
     return post
 
 

@@ -1,4 +1,5 @@
-"""Her window: a small page served only to this laptop. It shows; it has no text box.
+"""Her window: a small page served only to this laptop. It shows what she does. Names, addresses, numbers and
+your own details can be typed in it, because they are misheard too often. Anything else is said: no typed text is a command.
 
 Every request must name this laptop as its host (stops DNS rebinding), and the live
 connection must come from this page and carry this session's secret. Other websites
@@ -20,13 +21,14 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import day, events, github, mail, netguard, online, papers, post, projects, sight, system  # noqa: F401  (most of these register their tools)
+from . import day, details, events, github, growth, hackathons, mail, netguard, online, papers, post, projects, sight, system, world  # noqa: F401  (most of these register their tools)
 from .catalog import READY
 from .config import Settings
 from .core import Friday, Heard
 from .ears import VoiceLock
 from .listen import Listener
 from .models import installed_voices
+from .notes import note
 from .store import Store
 from .voice import Speaker
 
@@ -34,7 +36,8 @@ WEB = Path(__file__).parent / "web"
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.css": ("app.css", "text/css"), "/app.js": ("app.js", "text/javascript"),
          "/fonts/saira.woff2": ("fonts/saira.woff2", "font/woff2")}
 # Everything the window may change. Folders, permissions rules and the voice lock are not reachable from here.
-UI_SETTINGS = {"voice": str, "speech_speed": float, "sleep_after_seconds": int, "learn": bool, "hide_when_asleep": bool, "speak_up": bool}
+MUTED = "My microphone is off, so I can't hear you, not even my name. Click Unmute mic when you want me to listen."
+UI_SETTINGS = {"voice": str, "speech_speed": float, "sleep_after_seconds": int, "learn": bool, "hide_when_asleep": bool, "speak_up": bool, "remember_talk": bool, "news": bool}
 
 
 class Hub:
@@ -92,6 +95,7 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
     speaker = Speaker(settings, hub.publish, player)
     lock = VoiceLock(store)
     jobs: set[asyncio.Future] = set()
+    late: list[dict] = []  # what her window should show as soon as it is there
 
     def background(coro) -> None:
         job = asyncio.ensure_future(coro)
@@ -125,7 +129,7 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
     if window:
         window.watched = lambda: bool(hub.clients)
         friday.need_window = friday.show_window = window.show
-        friday.hide_window = lambda: window.hide() if settings.hide_when_asleep else None
+        friday.hide_window = lambda: window.hide() if settings.hide_when_asleep and listener.mic_on else None  # hidden and muted, nobody would know why she is deaf
     friday.check_ears = listener.check
     def leave() -> None:
         """Her window fades and closes first, then she stops."""
@@ -145,8 +149,10 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
                 "voice_known": lock.known, "voice_lock": settings.voice_lock, "can_hide": sys.platform == "win32"}
 
     def panel(name: str) -> dict:
+        if name == "people":
+            return {"type": "panel", "name": name, **details.form(friday.ctx)}
         if name == "learned":
-            return {"type": "panel", "name": name, **friday.learner.overview()}
+            return {"type": "panel", "name": name, **friday.learner.overview(), "talk": friday.recent.overview()}
         if name == "permissions":
             return {"type": "panel", "name": name, "allowed": [{"id": a["id"], "text": a["title"]} for a in store.allowed()]}
         if name == "apps":
@@ -172,10 +178,11 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         outbox: asyncio.Queue = asyncio.Queue()
         left = settings.sleep_after_seconds - (time.time() - friday.last_active)
         for event in (settings_state(), *hub.past, friday.task_state(), friday.link, listener.state, {"type": "caution", "on": friday.tainted},
-                      {"type": "awake", "on": friday.awake, "seconds": settings.sleep_after_seconds, "left": max(0, left)}, *friday.open_cards()):
+                      {"type": "awake", "on": friday.awake, "seconds": settings.sleep_after_seconds, "left": max(0, left)}, *friday.open_cards(), *(late if hello.get("window", True) else ())):
             outbox.put_nowait(event)
         if hello.get("window", True):  # the shortcut and setup connect too, and they are not her window
             hub.clients.add(outbox)
+            late.clear()
 
         async def send() -> None:
             while True:
@@ -186,7 +193,7 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
                 message = await ws.receive_json()
                 try:
                     command(message, outbox)
-                except (KeyError, TypeError, ValueError, StopIteration) as exc:
+                except (LookupError, TypeError, ValueError, StopIteration) as exc:
                     outbox.put_nowait({"type": "notice", "text": f"That request didn't make sense: {exc}"})
         except (WebSocketDisconnect, ValueError, KeyError, RuntimeError):
             pass
@@ -199,11 +206,22 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         if kind == "decide":
             friday.decide(str(m["id"]), str(m["answer"]))
         elif kind == "fill":
-            friday.fill(str(m["id"]), str(m["value"]))
+            friday.fill(str(m["id"]), m["ok"] is True)
+        elif kind == "typed":  # a key in the box for a name and an address
+            friday.typed(str(m["id"]), int(m["row"]), str(m["field"]), str(m["value"]))
+        elif kind == "details":  # the form behind People. It is kept, and never read as something to do
+            wrong, call, line = details.keep(friday.ctx, m)
+            outbox.put_nowait({"type": "details", "wrong": wrong})
+            if call and call != settings.user_name:
+                friday.rename(call)
+            if line:
+                friday._say(line)
         elif kind == "core":  # a click on the rings: wake her, or stop her and let her sleep
             if friday.awake:
                 friday.stop()
                 friday.sleep()
+            elif not listener.mic_on:
+                friday.speak(MUTED)
             else:
                 if store.get_meta("met"):
                     speaker.instant(speaker.hellos()[1])
@@ -211,7 +229,9 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         elif kind == "stop":
             friday.stop()
         elif kind == "call":  # her shortcut was opened while she was already running
-            if not friday.awake:
+            if not listener.mic_on:
+                friday.speak(MUTED)
+            elif not friday.awake:
                 called("CLICK")
                 if store.get_meta("met"):
                     speaker.instant(speaker.hellos()[1])
@@ -223,7 +243,10 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         elif kind == "check":
             background(friday.handle("Check yourself."))
         elif kind == "mic":
-            listener.mic_on = m["on"] is True
+            if (on := m["on"] is True) != listener.mic_on:
+                listener.mic_on = on
+                note("microphone switched on in her window" if on else "microphone muted in her window")
+                friday.speak("I can hear you again." if on else MUTED)
         elif kind == "done":
             background(friday.tick(int(m["id"])))
         elif kind == "panel":
@@ -241,6 +264,8 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
                 store.forget(int(m["id"]))
             elif group == "habits":
                 friday.learner.forget_habit(str(m["id"]))
+            elif group == "talk":  # 0 is all of it
+                friday.recent.forget(int(m["id"]) or None)
             else:
                 store.unlearn(int(m["id"]))
             outbox.put_nowait(panel("permissions" if group == "allowed" else "learned"))
@@ -252,6 +277,10 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
                 raise ValueError(name)
             setattr(settings, name, value)
             settings.check().save()
+            if name == "news":
+                friday.world.switch()
+            if name == "remember_talk" and not value:
+                friday.recent.forget()
             if name in ("voice", "speech_speed"):
                 speaker.prepare()
                 speaker.hush()
@@ -264,7 +293,9 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         if event["type"] == "settings_changed":
             event = settings_state()
         elif event["type"] == "show":
-            event = panel(event["panel"])
+            event = {**panel(event["panel"]), "who": event.get("who", "")}
+            if not hub.clients:  # her window is only just opening
+                late[:] = [event]
         hub.publish(event)
     friday.publish = tell
 
@@ -293,6 +324,16 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
             if hub.clients:
                 hub.publish({"type": "level", "mic": round(min(1.0, listener.level * 9), 3), "voice": round(min(1.0, speaker.player.level * 6), 3)})
 
+    async def tidy_up() -> None:
+        """Once a day she throws away what is too old to be of use."""
+        while True:
+            await asyncio.sleep(90)
+            try:
+                await asyncio.to_thread(store.tidy)
+            except Exception as exc:
+                store.log(kind="error", error=f"tidying up: {type(exc).__name__}")
+            await asyncio.sleep(24 * 3600)
+
     async def look_around() -> None:
         """Learn the installed apps and your projects now, so that asking for one is instant."""
         for job in (system.installed_apps, lambda: projects.projects.scan(settings.project_folders)):
@@ -306,7 +347,7 @@ def build(settings: Settings, store: Store, token: str, *, voice_on: bool = True
         hub.loop = asyncio.get_running_loop()
         netguard.allow_online(settings.online)
         store.log(kind="start")
-        for job in (friday.reminders(), friday.link_watch(), friday.learn_quietly(), friday.sleep_watch(), friday.watch.run(), body(), look_around()):
+        for job in (friday.reminders(), friday.link_watch(), friday.learn_quietly(), friday.sleep_watch(), friday.watch.run(), friday.world.run(), body(), look_around(), tidy_up()):
             background(job)
         if voice_on:
             speaker.prepare()

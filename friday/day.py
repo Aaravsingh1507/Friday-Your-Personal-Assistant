@@ -17,10 +17,11 @@ from .dates import spoken
 from .events import say_day
 from .mail import HEAD, Mailbox, matters
 from .online import weather
+from .people import known
 from .policy import Refused, Result, Risk
 from .tools import Context, join, tool
 
-HEARD = "(They have just heard their briefing: weather, calendar, tasks and mail. It is private and stays on this laptop. For more, use read_calendar, list_tasks or check_mail.)"
+HEARD = "(They have just heard their briefing: weather, calendar, tasks, mail and the news you collected. It is private and stays on this laptop. For more, use read_calendar, list_tasks or check_mail.)"
 
 
 async def _or_nothing(job):
@@ -31,6 +32,33 @@ async def _or_nothing(job):
         return None
 
 
+def hello(name: str, now: datetime) -> str:
+    return f"{'Good morning' if 4 <= now.hour < 12 else 'Good afternoon' if 12 <= now.hour < 17 else 'Good evening'}, {name}. It's {now:%A}, {now.day} {now:%B}."
+
+
+def opening(ctx: Context) -> str:
+    """How the first talk of a day begins: the day, the date, and your tasks if there are any."""
+    now, parts = datetime.now(), []
+    tasks = [t for t in ctx.store.open_tasks() if t.due and datetime.fromtimestamp(t.due).date() <= now.date()]
+    late = [t for t in tasks if t.due < now.timestamp()]
+    due = [t for t in tasks if t.due >= now.timestamp()]
+    if due:
+        parts.append(f"You have {'one task' if len(due) == 1 else f'{len(due)} tasks'} today: {join([t.title + spoken(datetime.fromtimestamp(t.due)).removeprefix('today') for t in due[:4]])}{f', and {len(due) - 4} more' if len(due) > 4 else ''}.")
+    if late:
+        parts.append(f"{join([t.title for t in late[:3]])}{f' and {len(late) - 3} more' if len(late) > 3 else ''} {'is' if len(late) == 1 else 'are'} late.")
+    return " ".join([hello(ctx.settings.user_name, now), *parts])
+
+
+async def planned(ctx: Context) -> str:
+    """What is still on your calendar today, if you have connected one."""
+    if not (ctx.calendar and ctx.calendar.link):
+        return ""
+    now = datetime.now()
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    left = [e for e in await _or_nothing(ctx.calendar.between(today, today + timedelta(days=1))) or [] if e.end > now or e.start > now]
+    return say_day(left, "today") if left else ""
+
+
 @tool(Risk.READ, "Short overview of the day: weather, calendar, tasks, important new mail and battery. The user hears it directly.")
 async def briefing(ctx: Context) -> Result:
     now = datetime.now()
@@ -39,13 +67,13 @@ async def briefing(ctx: Context) -> Result:
     today, online = now.replace(hour=0, minute=0, second=0, microsecond=0), bool(getattr(ctx.brains, "online", False))
     address, password = ctx.store.kept("gmail_address"), ctx.store.kept("gmail_password")
     nothing = lambda: asyncio.sleep(0)
-    people = [c["body"]["address"] for c in ctx.store.learned("contact")]
+    people = list(known(ctx.store).values())
     sky, events, mails = await asyncio.gather(
         _or_nothing(weather(ctx, day="now") if online and ctx.settings.city else nothing()),
         _or_nothing(ctx.calendar.between(today, today + timedelta(days=1)) if ctx.calendar and ctx.calendar.link else nothing()),
         _or_nothing(asyncio.to_thread(Mailbox(address, password).find, matters(people), 5, HEAD) if online and password else nothing()))
 
-    parts = [f"{'Good morning' if 4 <= now.hour < 12 else 'Good afternoon' if 12 <= now.hour < 17 else 'Good evening'}, {ctx.settings.user_name}. It's {now:%A}, {now.day} {now:%B}."]
+    parts = [hello(ctx.settings.user_name, now)]
     if sky:
         parts.append(sky.say)
     if events is not None:
@@ -68,6 +96,8 @@ async def briefing(ctx: Context) -> Result:
     battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
     if battery and battery.percent < 30 and not battery.power_plugged:
         parts.append(f"Your battery is at {battery.percent:.0f} percent, so plug in soon.")
+    if ctx.world and ctx.settings.news and (new := ctx.world.short()):
+        parts.append(new)
     return Result(True, " ".join(parts), private=True, told=HEARD)
 
 

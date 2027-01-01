@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 import numpy as np
@@ -18,14 +19,33 @@ from .config import MODELS_DIR
 from .notes import note
 
 RATE = 16000
+CALL = 46  # frames, a second and a half: her name with a little before it
 FRAME = 512  # 32 ms, the size the speech detector expects
 WAKE_PHRASES = ("WAKE UP FRIDAY", "HELLO FRIDAY", "HEY FRIDAY", "HI FRIDAY")
 STOP_PHRASES = ("FRIDAY STOP", "STOP FRIDAY")
+NAME = "FRIDAY"  # alone it is no call yet, only a reason to take the second look at once
 
 
 # The same phrases as the recogniser may write them. Used as a second look when the quick detector heard nothing.
 CALLED = re.compile(r"\b(?:wake\W*up|we'?re up|make up|week up)\W+(?:my |the )?(?:fri\W?day|fry\W?day|fr[ae]y?day|freddy|frida)\b(?!\W+(?:morning|afternoon|evening|night|at|and|for|with|early|then))"
                     r"|^\W*(?:hello|hey|hi|hallo|halo|yellow)\W+(?:fri\W?day|fry\W?day|frida)\b(?=\W*$|[,.!?])", re.I)
+# Many laptop microphones swallow the first moment of a sound. Of "Hey Friday" only "Friday" is left then, and "Wake up Friday"
+# is written as "Pick up Friday" or "Got Friday": with a tenth of a second missing, nine calls in ten were lost. "On Friday" and "next Friday" are answers.
+ALONE = re.compile(r"^\W*(?!(?:on|by|this|next|last|every|each|till|until|from|since|for|before|after|the|that|and|or|not|only|is|was|its?|to|of|in|at|than|then|so|see|black|happy|busy|maybe|about|today|day)\b)"
+                   r"(?:\w{1,5}\W+(?:up|a)\W+|\w{1,6}\W+)?(?:fri\W?day|fry\W?day|frida)\b\W*(?P<rest>.*)$", re.I)
+ORDER = re.compile(r"^(?:(?:please|can you|could you|will you|would you)\W+)*(?:what|who|how|tell|show|open|play|find|search|make|create|write|send|set|add|remind|explain|give|help|start|close|check|turn|read|stop|pause|take|call|delete|lock)\b", re.I)
+
+
+def called(text: str) -> tuple[str, str, bool] | None:
+    """Is she being called? Returns the phrase, what was said after it, and whether that is certain.
+    If it isn't, because only her name was left, it counts only in the owner's voice."""
+    if m := CALLED.search(text):
+        found, rest, certain = m[0], text[m.end():].lstrip(" ,.!?"), True
+    elif (m := ALONE.match(text)) and (not m["rest"] or ORDER.match(m["rest"])):
+        found, rest, certain = text[:m.start("rest")], m["rest"], False
+    else:
+        return None
+    return "WAKE UP FRIDAY" if re.search(r"up\W", found, re.I) else "HELLO FRIDAY", rest, certain
 
 
 class Gain:
@@ -36,7 +56,7 @@ class Gain:
         self.peak = 0.05
 
     def __call__(self, frame: np.ndarray) -> np.ndarray:
-        self.peak = max(float(np.sqrt(np.mean(frame**2))), self.peak * 0.9985)  # falls by half in 15 seconds
+        self.peak = max(float(np.sqrt(np.mean(frame**2))), self.peak * 0.9957)  # falls by half in 5 seconds. In 15, a call soon after a loud sound was too quiet
         by = min(20.0, max(1.0, 0.09 / max(self.peak, 1e-6)))
         return np.clip(frame * by, -1, 1).astype(np.float32) if by > 1.05 else frame
 
@@ -94,18 +114,24 @@ class Ears:
     """The models, loaded once. Each file's fingerprint is checked first."""
 
     REST = 300   # after this many seconds without Hindi, its model leaves the memory again
-    LATELY = 1800  # someone who spoke Hindi this recently will probably do so again
+    LATELY = 2 * 86400  # someone who spoke Hindi this recently will probably do so again
     THREADS = 3    # measured on a 16-core laptop: more only keep the processor busy, the words come no sooner
     PART = 8       # seconds. After about ten the Hindi model stops writing, and long sound makes it take gigabytes more
     SURE = -0.2  # the English model's average confidence. Hindi speech scores lower, clear English higher
 
+    coming: tuple | None = None
+    stt = None        # the small ear has it only for moments
     knows_hindi = False
     other = None      # the second model, for Hindi. Only in memory while it is being used
     other_used = 0.0
-    spoke_hindi = -1e9
+    spoke_hindi = 0.0  # when, by the clock on the wall: it is remembered when she is closed. Only the time, never the words
+    remember: Callable[[], None] = staticmethod(lambda: None)
     loading = threading.Lock()
+    asleep = True     # only then is her name alone worth anything
+    named = False     # it was just heard
 
     def __init__(self, speech_model: str):
+        """speech_model: how she writes down words. Empty for the small ear, which only knows her name and whose voice it is."""
         import sentencepiece
         import sherpa_onnx as so
 
@@ -123,6 +149,7 @@ class Ears:
 
         kws = verify(KWS)
         words = sentencepiece.SentencePieceProcessor(model_file=str(kws / "bpe.model"))
+        self.spell = lambda phrase: " ".join(words.encode(phrase, out_type=str))
         keywords = MODELS_DIR / "wake_words.txt"
         keywords.write_text("".join(" ".join(words.encode(p, out_type=str)) + f" :2.0 #0.1 @{p.replace(' ', '_')}\n" for p in (*WAKE_PHRASES, *STOP_PHRASES)), "utf-8")
 
@@ -131,9 +158,19 @@ class Ears:
         self.kws = so.KeywordSpotter(tokens=str(kws / "tokens.txt"), encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"),
                                      keywords_file=str(keywords), num_threads=1, num_trailing_blanks=0)
         self.kws_stream = self.kws.create_stream()
+        self.hint = f"{self.spell(NAME)} :1.5 #0.12 @{NAME}"
 
         self.known: Callable[[str], bool] = lambda text: False  # is this a command that can't mean anything else?
         self.knows_hindi = speech_model == "hindi"
+        self.prints = so.SpeakerEmbeddingExtractor(so.SpeakerEmbeddingExtractorConfig(model=str(verify(VOICE_PRINT)), num_threads=1))
+        self.voice_print(np.random.default_rng(0).normal(0, 0.01, RATE).astype(np.float32))  # the first run is slow, so do it now
+        if speech_model:
+            self.load_words(speech_model)
+
+    def load_words(self, speech_model: str) -> None:
+        """The big part: what turns speech into words."""
+        import sherpa_onnx as so
+
         path = verify(SPEECH["parakeet" if speech_model == "hindi" else speech_model])
         if speech_model in ("parakeet", "hindi"):
             self.stt = so.OfflineRecognizer.from_transducer(encoder=str(path / "encoder.int8.onnx"), decoder=str(path / "decoder.int8.onnx"),
@@ -142,9 +179,17 @@ class Ears:
             self.stt = so.OfflineRecognizer.from_moonshine(preprocessor=str(path / "preprocess.onnx"), encoder=str(path / "encode.int8.onnx"),
                                                            uncached_decoder=str(path / "uncached_decode.int8.onnx"), cached_decoder=str(path / "cached_decode.int8.onnx"),
                                                            tokens=str(path / "tokens.txt"), num_threads=self.THREADS)
-        self.prints = so.SpeakerEmbeddingExtractor(so.SpeakerEmbeddingExtractorConfig(model=str(verify(VOICE_PRINT)), num_threads=1))
-        self._write_down(self.stt, np.zeros(RATE, np.float32))  # the first run is slow, so do it now
-        self.voice_print(np.random.default_rng(0).normal(0, 0.01, RATE).astype(np.float32))
+        self._write_down(self.stt, np.zeros(RATE, np.float32))
+
+    @classmethod
+    def early(cls, speech_model: str) -> None:
+        """Begin now, beside everything else that has to start. It takes the longest."""
+        cls.coming = (speech_model, ThreadPoolExecutor(1).submit(cls, speech_model))
+
+    @classmethod
+    def get(cls, speech_model: str) -> Ears:
+        coming, cls.coming = cls.coming, None
+        return coming[1].result() if coming and coming[0] == speech_model else cls(speech_model)
 
     def load_hindi(self) -> bool:
         """Get the second model, if it isn't there already. It is big, so it doesn't wait in memory all day."""
@@ -164,9 +209,9 @@ class Ears:
 
     def warm_hindi(self) -> None:
         """She was called by someone who spoke Hindi a short while ago: get its model now, beside everything else, so their first sentence doesn't wait for it."""
-        if psutil.virtual_memory().percent > 88:
+        if psutil.virtual_memory().percent > 80:
             return  # it takes over a gigabyte. A Hindi sentence still loads it
-        if self.other is None and self.knows_hindi and time.monotonic() - self.spoke_hindi < self.LATELY:
+        if self.other is None and self.knows_hindi and time.time() - self.spoke_hindi < self.LATELY:
             threading.Thread(target=self.load_hindi, daemon=True, name="friday-hindi").start()
 
     def hindi_idle(self) -> bool:
@@ -182,12 +227,13 @@ class Ears:
         """The phrase that was just said, or an empty string.
 
         The detector rests while the room is quiet and starts fresh with each stretch of
-        speech. On one endless stream it slowly gets worse: it missed about one call in seven."""
+        speech. On one endless stream it slowly gets worse: it missed about one call in seven.
+        Her name without a greeting is no phrase. While she sleeps it only sets `named`."""
         speaking = self._speech(self.wake_vad, frame)
         self.quiet = 0 if speaking else self.quiet + 1
         if speaking and self.resting:
             self.resting, self.stretch = False, 0
-            self.kws_stream = self.kws.create_stream()
+            self.kws_stream = self.kws.create_stream(self.hint) if self.asleep else self.kws.create_stream()  # awake, it would get in the way of "Friday stop"
             for part in (np.zeros(4800, np.float32), *self.lead):
                 self.kws_stream.accept_waveform(RATE, part)
         self.lead.append(frame)
@@ -201,7 +247,10 @@ class Ears:
             self.kws.decode_stream(self.kws_stream)
             if found := self.kws.get_result(self.kws_stream):
                 self.kws.reset_stream(self.kws_stream)
-                hit = found.replace("_", " ").upper()
+                if found.upper() == NAME:
+                    self.named = True
+                else:
+                    hit = found.replace("_", " ").upper()
         return hit
 
     def is_speech(self, frame: np.ndarray) -> bool:
@@ -241,7 +290,9 @@ class Ears:
         said = [self._hindi(part) for part in self._parts(audio)]
         other = " ".join([*(re.sub(r"[.।,]+$", "", s) for s in said[:-1] if s), said[-1]]).strip()
         if hindi.has(other) or hindi.sounds_like(other):
-            self.spoke_hindi = time.monotonic()
+            before, self.spoke_hindi = self.spoke_hindi, time.time()
+            if self.spoke_hindi - before > 3600:
+                self.remember()
         return hindi.tidy(other) or text
 
     def _hindi(self, audio: np.ndarray) -> str:

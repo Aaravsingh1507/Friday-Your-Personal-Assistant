@@ -41,6 +41,7 @@ class Settings:
     version: int = VERSION
     user_name: str = "boss"
     city: str = ""
+    location: str = ""                  # where you live, for forms. It goes into your own details, where you can change it
     # The brain. Online is used when there is internet and a key; otherwise the local model.
     online: bool = True
     provider: str = "auto"              # auto | groq | nvidia | claude
@@ -64,6 +65,8 @@ class Settings:
     ask_before_everything: bool = False  # False: she asks before opening an app and before anything serious. True: before small things too
     voice_lock: bool = True             # after she has learned your voice, only you can give orders
     learn: bool = True
+    remember_talk: bool = True          # she keeps a few words of what you two said in the last week, so she can go on from there
+    news: bool = True                   # she reads science, tech and world headlines in the background
     speak_up: bool = True               # she tells you by herself about important new mail and a laptop in trouble
     approval_timeout_seconds: int = 45
     port: int = 4774

@@ -21,10 +21,12 @@ from .config import DATA_DIR, load_settings
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="friday", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", nargs="?", default="run", choices=["run", "call", "stop", "check", "doctor", "verify-log", "autostart", "no-autostart", "shortcut", "keys"])
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "call", "stop", "check", "doctor", "verify-log", "autostart", "no-autostart", "shortcut", "keys", "wait"])
     parser.add_argument("--no-voice", action="store_true", help="for testing: window only")
     parser.add_argument("--no-window", action="store_true", help="don't show her window until you call her")
     parser.add_argument("--hello", action="store_true", help="say hello once she is ready")
+    parser.add_argument("--kept", action="store_true", help=argparse.SUPPRESS)  # by the keeper, who reads what she prints
+    parser.add_argument("--called", choices=["owner", "guest", "click"], help=argparse.SUPPRESS)  # she comes back after a goodbye
     options = parser.parse_args()
 
     if sys.stdout is None:  # started without a console, as at log-in on Windows
@@ -43,10 +45,14 @@ def main() -> int:
         print("Friday isn't running now." if ok else "I couldn't stop her.")
         return 0 if ok else 1
     if options.command == "call":
-        ok = remote.tell("call")
+        ok = remote.call()
         print("Called her." if ok else "Friday isn't running.")
         return 0 if ok else 1
     netguard.install()  # before anything else gets a chance to open a connection
+    if options.command == "wait":
+        from .waiting import wait
+
+        return wait()
     try:
         settings = load_settings()
     except ValueError as exc:
@@ -62,8 +68,8 @@ def main() -> int:
     from .store import Store
 
     session = DATA_DIR / "session"
-    if options.command == "run" and in_use(settings.port):
-        if remote.tell("call"):
+    if options.command == "run" and (in_use(settings.port) or not options.kept and remote.waiting()):
+        if remote.call():
             print("Friday is already running, so I called her.")
             return 0
         print(f"Port {settings.port} is used by another program. Change \"port\" in {DATA_DIR / 'settings.json'}.")
@@ -82,6 +88,10 @@ def main() -> int:
         print(text)
         return 0 if ok else 2
 
+    if not options.no_voice:
+        from .ears import Ears
+
+        Ears.early(settings.speech_model)
     import uvicorn
 
     from .server import build
@@ -95,9 +105,18 @@ def main() -> int:
     server: uvicorn.Server
 
     def quit_() -> None:
+        if app.friday.waits:
+            from .waiting import farewell
+
+            print(farewell(app.speaker, app.lock, settings.voice_lock), flush=True)
         server.should_exit = True
 
     app = build(settings, store, token, voice_on=not options.no_voice, on_quit=quit_, window=window)
+    app.friday.can_wait = options.kept and not options.no_voice
+    if options.called in ("owner", "guest"):
+        from .waiting import Handed
+
+        app.listener.handed, app.listener.guest = Handed(sys.stdin.buffer).take, options.called == "guest"
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=settings.port, log_level="warning", access_log=False,
                                            server_header=False, ws_max_size=65536, timeout_graceful_shutdown=2))
 
@@ -109,6 +128,10 @@ def main() -> int:
             print("Friday is running. Say \"Wake up Friday\". Press Ctrl+C here to stop her.\n")
             if not options.no_window:
                 window.show()
+            if options.called:
+                app.friday.wake("HELLO FRIDAY", options.called == "guest", True)
+                if options.called == "click":
+                    app.friday.greet()
             if options.hello:
                 await app.friday.first_hello(lambda: app.listener.state["state"] != "starting")
         opening = asyncio.ensure_future(ready())

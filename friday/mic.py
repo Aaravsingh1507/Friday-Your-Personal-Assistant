@@ -8,6 +8,7 @@ from __future__ import annotations
 import queue
 import re
 import sys
+import threading
 import time
 from typing import Callable
 
@@ -185,3 +186,172 @@ def count() -> int:
     import ctypes
 
     return ctypes.windll.winmm.waveInGetNumDevs()
+
+
+class Always:
+    """Keeps a working microphone open and hands over every frame of it, whatever happens to devices and headphones.
+    Her full hearing and the small ear that waits after a goodbye both stand on this."""
+
+    def __init__(self, settings, publish: Callable[[dict], None] = lambda event: None):
+        self.s, self.publish = settings, publish
+        self.ears = None
+        self.gain: Callable[[np.ndarray], np.ndarray] = lambda frame: frame
+        self.mic_on, self.alive = True, True
+        self.level = 0.0
+        self.deaf = ""                                     # why her hearing could not be loaded
+        self.device: int | None = None
+        self.device_name = ""
+        self.sound = False                                 # has this microphone ever carried any sound
+        self.searching = False
+        self.told = ""
+        self.refresh = False
+        self.refreshed = time.monotonic()
+        self.handed: Callable[[], list[np.ndarray]] | None = None  # what the small ear heard while she was starting
+        self.state = {"type": "mic", "state": "starting", "text": "Loading her hearing."}
+
+    def hear(self, frame: np.ndarray) -> None: ...
+
+    def take_over(self, frames: list[np.ndarray]) -> None: ...
+
+    stumbled = -100.0  # when a microphone that worked last fell silent
+
+    def is_awake(self) -> bool:
+        return False
+
+    def say(self, text: str) -> None: ...
+
+    def close_speakers(self) -> None: ...
+
+    def open_speakers(self) -> None: ...
+
+    def _let_go(self) -> None: ...
+
+    def _save_memory(self) -> None: ...
+
+    def _set(self, state: str, text: str = "") -> None:
+        self.state = {"type": "mic", "state": state, "text": text}
+        self.publish(self.state)
+
+    def _load_ears(self) -> None: ...
+
+    def listen(self) -> None:
+        threading.Thread(target=self._load_ears, daemon=True, name="friday-loading").start()  # the microphone is already on meanwhile
+        self._keep_listening()
+        if self.deaf:
+            self._trouble("error", self.deaf)
+
+    def _keep_listening(self) -> None:
+        bad: set[str] = set()
+        while self.alive and not self.deaf:
+            if not self.mic_on:
+                self._let_go()
+                self.level = 0.0
+                self._set("muted")
+                while not self.mic_on:
+                    self._save_memory()
+                    time.sleep(0.1)
+            try:
+                order = {d: name_of(d) for d in choices(self.s.microphone)}
+            except Exception as exc:
+                note(f"microphone list: {exc}")
+                order = {}
+            device = self.device if self.device in order else next((d for d, n in order.items() if n not in bad), None)
+            if device is None:
+                bad.clear()
+                self._trouble("error", advice(None))
+                time.sleep(4)
+                self._restart_audio()
+                continue
+            try:
+                self._listen_to(device, order[device])
+                bad.clear()
+            except Exception as exc:
+                if not self.alive:
+                    return
+                note(f"microphone {order[device]}: {type(exc).__name__}: {exc}")
+                if self.sound and time.monotonic() - self.stumbled > 60:  # it has worked until now. The same one again is better than the next best
+                    self.stumbled, self.refresh = time.monotonic(), True
+                else:
+                    bad.add(order[device])
+                self.device = None
+            if self.alive and self.mic_on and (self.refresh or bad):
+                self._restart_audio()
+
+    def _restart_audio(self) -> None:
+        """Make the sound system look again, so that new headphones or speakers are found."""
+        import sounddevice as sd
+
+        self.refresh, self.refreshed = False, time.monotonic()
+        try:
+            self.close_speakers()
+            sd._terminate()
+            sd._initialize()
+            self.open_speakers()
+        except Exception as exc:
+            note(f"sound system: {exc}")
+
+    def _trouble(self, state: str, text: str) -> None:
+        """Show what is wrong with her hearing, and say it aloud once: someone she can't hear can still hear her."""
+        self._set(state, text)
+        if text != self.told:
+            self.told = text
+            note(f"hearing: {text}")
+            self.say(text)
+
+    def _listen_to(self, device: int, name: str) -> None:
+        stream, frames = open_stream(device)
+        before, self.handed = self.handed() if self.handed else [], None
+        try:
+            while not self.ears:  # who calls her in the first seconds after her start is heard too, only a little later
+                if self.deaf or not self.alive:
+                    return
+                time.sleep(0.05)
+            while frames.queue.qsize() > 10 * RATE / FRAME:  # ten seconds are enough
+                frames.queue.get_nowait()
+            self.device, self.device_name, self.sound = device, name, False
+            note(f"listening to {name}")
+            self._set("on", name)
+            if before:
+                self.take_over(before)
+            opened = looked = time.monotonic()
+            many, searched = count(), 0.0
+            while self.mic_on and self.alive and not self.refresh and self.device == device:
+                try:
+                    got = frames.get(1.5 if self.sound else 5)  # a device may need a moment to begin
+                except queue.Empty:
+                    raise NoSound("it stopped sending sound") from None
+                for frame in got:
+                    if not self.sound and np.abs(frame).max() > SILENT:
+                        self.sound, self.told = True, ""
+                        self._set("on", name)
+                    self.hear(self.gain(frame))
+                now = time.monotonic()
+                if not self.sound and now - opened > 4 and now - searched > 30 and not self.searching:
+                    searched, self.searching = now, True
+                    threading.Thread(target=self._find_another, args=(device,), daemon=True).start()
+                if now - looked > 3 and not self.is_awake():
+                    looked = now
+                    if count() != many:  # headphones came or went
+                        self.device, self.refresh = None, True
+        finally:
+            stream.close()
+
+    def _find_another(self, silent: int) -> None:
+        """This microphone gives nothing at all. Look for one that does, while still listening to this one."""
+        try:
+            if not (told := blocked()) and (other := better(silent, self.s.microphone, lambda: self.sound or not self.alive)) is not None and not self.sound:
+                self.device = other
+            elif told and not self.sound:
+                self._trouble("silent", told)
+            elif not self.sound:  # some laptops send pure silence until you speak, so this is shown but not said
+                self._set("silent", advice(silent))
+        except Exception as exc:
+            note(f"looking for a microphone: {exc}")
+        finally:
+            self.searching = False
+
+    def check(self) -> tuple[bool, str]:
+        """For "check yourself"."""
+        if self.state["state"] == "on" and self.sound:
+            return True, f"I hear you through the {self.device_name}."
+        return False, self.state["text"] or advice(self.device)

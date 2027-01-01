@@ -5,7 +5,6 @@ start: it begins writing down your words in the first short pause, so by the tim
 have finished, the text is ready. If you go on after a pause, the pieces are joined."""
 from __future__ import annotations
 
-import queue
 import re
 import threading
 import time
@@ -19,7 +18,7 @@ import numpy as np
 from . import hindi, mic, quick
 from .config import Settings
 from .core import Heard
-from .ears import CALLED, FRAME, RATE, STOP_PHRASES, Ears, Gain, VoiceLock
+from .ears import CALL, FRAME, RATE, STOP_PHRASES, Ears, Gain, VoiceLock, called
 from .notes import note
 from .policy import PathGuard
 from .voice import Speaker, at_rate
@@ -33,6 +32,7 @@ PAUSE = 1.3      # seconds of quiet after which even an unfinished sentence is o
 STRANGER = 0.25  # below this it is clearly not the owner's voice
 BREATH = 0.2     # a pause between two words is shorter than this
 LONGEST = 28     # seconds. No request is longer; that is a video, or people talking
+SHORT = 0.8      # seconds. Less than this says little about whose voice it is
 FILLERS = {"Still working on it."}
 
 
@@ -113,22 +113,20 @@ class Piece:
         self.guess = None
 
 
-class Listener:
+class Listener(mic.Always):
     def __init__(self, settings: Settings, speaker: Speaker, lock: VoiceLock, guard: PathGuard, publish: Callable[[dict], None], *,
                  is_awake: Callable[[], bool], on_wake: Callable[[str, bool], None], on_words: Callable[[str, Heard, bool], None],
                  is_busy: Callable[[], bool] = lambda: False, learning_voice: Callable[[], bool] = lambda: False, asking: Callable[[], bool] = lambda: False,
                  met: Callable[[], bool] = lambda: True, on_guess: Callable[[str], None] = lambda text: None, on_cut: Callable[[], None] = lambda: None,
                  spelling: Callable[[], bool] = lambda: False):
-        self.s, self.speaker, self.lock, self.guard, self.publish = settings, speaker, lock, guard, publish
+        super().__init__(settings, publish)
+        self.speaker, self.lock, self.guard = speaker, lock, guard
         self.is_awake, self.on_wake, self.on_words, self.is_busy = is_awake, on_wake, on_words, is_busy
         self.learning_voice, self.asking, self.met, self.on_guess, self.on_cut, self.spelling = learning_voice, asking, met, on_guess, on_cut, spelling
         self.ears: Ears | None = None
-        self.mic_on, self.alive = True, True
-        self.level = 0.0
         self.gain = Gain()
         self.piece: Piece | None = None
         self.late: Piece | None = None                     # a finished sentence whose words are still being written down
-        self.state = {"type": "mic", "state": "starting", "text": "Loading her hearing."}
         self.recent: deque[np.ndarray] = deque(maxlen=94)  # 3 s: enough to record her whole name again
         self.over: list[np.ndarray] = []                   # speech heard while she is talking
         self.over_checked = 0
@@ -142,18 +140,14 @@ class Listener:
         self.since_she_ended = 12
         self.tail = 0                                      # frames since her last sound, while its echo may still arrive
         self.last: tuple[float, str] = (0.0, "")           # when and what was last passed on
-        self.refresh = False
-        self.refreshed = time.monotonic()
         self.guest = False                                 # woken by a voice that didn't sound like the owner
+        self.other = False                                 # someone who clearly isn't the owner has spoken in this talk
         self.accepted = self.doubts = 0                    # since she woke
         self.asleep_speech: list[np.ndarray] = []          # for the second look at the wake phrase
         self.second: Future | None = None
+        self.named = 0                                     # frames since only her name was heard, while she sleeps
+        self.unsure = 0.0                                  # when she last asked for a short answer again
         self.resting: Future | None = None
-        self.device: int | None = None
-        self.device_name = ""
-        self.sound = False                                 # has this microphone ever carried any sound
-        self.searching = False
-        self.told = ""
         self.timing: dict[str, float] = {}
         self.worker = ThreadPoolExecutor(1, thread_name_prefix="friday-words")
 
@@ -176,122 +170,37 @@ class Listener:
         self.piece = self.late = None
 
     def start(self) -> None:
-        threading.Thread(target=self._run, daemon=True, name="friday-ears").start()
+        threading.Thread(target=self.listen, daemon=True, name="friday-ears").start()
 
-    def _set(self, state: str, text: str = "") -> None:
-        self.state = {"type": "mic", "state": state, "text": text}
-        self.publish(self.state)
-
-    def _run(self) -> None:
+    def _load_ears(self) -> None:
         try:
-            ears = Ears(self.s.speech_model)
+            ears, store = Ears.get(self.s.speech_model), self.lock.store
             ears.known = self._unmistakable
+            ears.spoke_hindi = float(store.get_meta("spoke_hindi") or 0)
+            ears.remember = lambda: store.set_meta("spoke_hindi", str(int(time.time())))
             self.ears = ears
         except Exception as exc:
             note(f"ears: {type(exc).__name__}: {exc}")
-            return self._trouble("error", f"I can't hear yet. {exc}")
-        bad: set[str] = set()
-        while self.alive:
-            if not self.mic_on:
-                self._let_go()
-                self.level = 0.0
-                self._set("muted")
-                while not self.mic_on:
-                    self._save_memory()
-                    time.sleep(0.1)
-            try:
-                order = {d: mic.name_of(d) for d in mic.choices(self.s.microphone)}
-            except Exception as exc:
-                note(f"microphone list: {exc}")
-                order = {}
-            device = self.device if self.device in order else next((d for d, n in order.items() if n not in bad), None)
-            if device is None:
-                bad.clear()
-                self._trouble("error", mic.advice(None))
-                time.sleep(4)
-                self._restart_audio()
-                continue
-            try:
-                self._listen_to(device, order[device])
-                bad.clear()
-            except Exception as exc:
-                if not self.alive:
-                    return
-                note(f"microphone {order[device]}: {type(exc).__name__}: {exc}")
-                bad.add(order[device])
-                self.device = None
-            if self.alive and self.mic_on and (self.refresh or bad):
-                self._restart_audio()
+            self.deaf = f"I can't hear yet. {exc}"
 
-    def _restart_audio(self) -> None:
-        """Make the sound system look again, so that new headphones or speakers are found."""
-        import sounddevice as sd
+    def say(self, text: str) -> None:
+        self.speaker.say(text)
 
-        self.refresh, self.refreshed = False, time.monotonic()
-        try:
-            self.speaker.player.close()
-            sd._terminate()
-            sd._initialize()
-            self.speaker.player.open(self.speaker.player.rate or 22050)
-        except Exception as exc:
-            note(f"sound system: {exc}")
+    def close_speakers(self) -> None:
+        self.speaker.player.close()
 
-    def _trouble(self, state: str, text: str) -> None:
-        """Show what is wrong with her hearing, and say it aloud once: someone she can't hear can still hear her."""
-        self._set(state, text)
-        if text != self.told:
-            self.told = text
-            note(f"hearing: {text}")
-            self.speaker.say(text)
+    def open_speakers(self) -> None:
+        self.speaker.player.open(self.speaker.player.rate or 22050)
 
-    def _listen_to(self, device: int, name: str) -> None:
-        stream, frames = mic.open_stream(device)
-        self.device, self.device_name, self.sound = device, name, False
-        note(f"listening to {name}")
-        self._set("on", name)
-        opened = looked = time.monotonic()
-        many, searched = mic.count(), 0.0
-        try:
-            while self.mic_on and self.alive and not self.refresh and self.device == device:
-                try:
-                    got = frames.get(1.5 if self.sound else 5)  # a device may need a moment to begin
-                except queue.Empty:
-                    raise mic.NoSound("it stopped sending sound") from None
-                for frame in got:
-                    if not self.sound and np.abs(frame).max() > mic.SILENT:
-                        self.sound, self.told = True, ""
-                        self._set("on", name)
-                    self.hear(self.gain(frame))
-                now = time.monotonic()
-                if not self.sound and now - opened > 4 and now - searched > 30 and not self.searching:
-                    searched, self.searching = now, True
-                    threading.Thread(target=self._find_another, args=(device,), daemon=True).start()
-                if now - looked > 3 and not self.is_awake():
-                    looked = now
-                    if mic.count() != many:  # headphones came or went
-                        self.device, self.refresh = None, True
-        finally:
-            stream.close()
-
-    def _find_another(self, silent: int) -> None:
-        """This microphone gives nothing at all. Look for one that does, while still listening to this one."""
-        try:
-            if not (told := mic.blocked()) and (other := mic.better(silent, self.s.microphone, lambda: self.sound or not self.alive)) is not None and not self.sound:
-                self.device = other
-            elif told and not self.sound:
-                self._trouble("silent", told)
-            elif not self.sound:  # some laptops send pure silence until you speak, so this is shown but not said
-                self._set("silent", mic.advice(silent))
-        except Exception as exc:
-            note(f"looking for a microphone: {exc}")
-        finally:
-            self.searching = False
-
-    def check(self) -> tuple[bool, str]:
-        """For "check yourself"."""
-        if self.state["state"] == "on" and self.sound:
-            return True, f"I hear you through the {self.device_name}."
-        return False, self.state["text"] or mic.advice(self.device)
+    def take_over(self, frames: list[np.ndarray]) -> None:
+        """She was called back after a goodbye. The small ear has answered already, and this is what was said since, her name first."""
+        until = time.monotonic() + 10
+        while not self.is_awake() and self.alive and time.monotonic() < until:
+            time.sleep(0.05)
+        call, rest = frames[:CALL], frames[CALL:]
+        self.piece = Piece([self.gain(f) for f in call], called=" ")  # if nothing follows her name, there is nothing left to say
+        for frame in rest:
+            self.hear(self.gain(frame))
 
     # ------------------------------------------------------------ one frame at a time
     def _save_memory(self) -> None:
@@ -303,6 +212,7 @@ class Listener:
         assert ears
         self._save_memory()
         self.level = float(np.sqrt(np.mean(frame**2)))
+        ears.asleep = not self.is_awake()
         phrase = ears.heard_wake_word(frame)
         self.recent.append(frame)
         held = self.speaker.held
@@ -319,11 +229,13 @@ class Listener:
                 self._pass_on("stop", Heard(1.0), False)
             return
         if phrase:
+            if ears.asleep:
+                note("woken by her quick ear")
             return self._called(phrase)
         if not self.is_awake():
             self._let_go()
             return self._second_look(frame, talking)
-        self.asleep_speech, self.second = [], None
+        self.asleep_speech, self.second, self.named, ears.named = [], None, 0, False
         if self.late and self.late.guess and self.late.guess.done():
             done, self.late = self.late, None
             self._finish(done, *done.guess.result()[:2])
@@ -350,29 +262,51 @@ class Listener:
 
     def _second_look(self, frame: np.ndarray, talking: bool) -> None:
         """The quick detector is tuned to clear speech. A short stretch in which it found nothing is also written
-        down, on this laptop, and thrown away unless it says her name. This catches accents and noisy rooms."""
-        assert self.ears
+        down, on this laptop, and thrown away unless it says her name. This catches accents and noisy rooms.
+        When it heard her name and nothing before it, she looks at once instead of waiting for the end."""
+        ears = self.ears
+        assert ears
         if self.second and self.second.done():
             text, heard, audio = self.second.result()
             self.second = None
-            if quick.goodbye(text, asleep=True):  # she wakes only to check that it was you, and goes
-                return self._called("WAKE UP FRIDAY", audio, "goodbye", heard)
-            if m := CALLED.search(text):
-                phrase = "WAKE UP FRIDAY" if re.search(r"up\W", m[0], re.I) else "HELLO FRIDAY"
-                note("woken by the second look")
-                rest = text[m.end():].lstrip(" ,.!?")
-                return self._called(phrase, audio, rest, heard)
+            if bye := quick.goodbye(text, asleep=True):
+                if bye == "sure":  # she wakes only to check that it was you, and goes
+                    return self._called("WAKE UP FRIDAY", audio, "shut down Friday" if quick.completely(text) else "goodbye", heard)
+                return self._called("HELLO FRIDAY", audio, "", heard, ask=quick.HELLO_OR_BYE)  # "Hi Friday" can sound like "By Friday", and closing by mistake is the worst answer to a call
+            if found := called(text):
+                phrase, rest, certain = found
+                if certain or (rest or ears.quiet) and self._could_be_owner(audio):  # "Friday" while they go on may become "Friday was a good day"
+                    note("woken by the second look" if certain else "woken by her name alone")
+                    return self._called(phrase, audio, rest, heard) if ears.quiet else self._called(phrase)  # still talking: the whole sentence follows
+        if ears.named:
+            ears.named, self.named = False, 1
+        elif self.named:
+            self.named += 1
         if talking:
-            self.asleep_speech = []
-        elif self.ears.quiet < 9:
+            self.asleep_speech, self.named = [], 0
+            return
+        if self.named and (self.named > 12 or ears.quiet >= 2) and self.second is None:
+            self.named = 0
+            self.second = self.worker.submit(self._write_down, np.concatenate(list(self.recent)[-(ears.stretch + 14):]))
+        if ears.quiet < 9:
             if not self.asleep_speech:
                 self.asleep_speech = list(self.recent)[-14:-1]
             if len(self.asleep_speech) < 140:  # longer than 4 seconds is a conversation, not a call
                 self.asleep_speech.append(frame)
-        elif self.asleep_speech:
+        elif self.asleep_speech and self.second is None:
             speech, self.asleep_speech = self.asleep_speech, []
-            if 24 < len(speech) < 140 and self.second is None:
+            if 24 < len(speech) < 140:
                 self.second = self.worker.submit(self._write_down, np.concatenate(speech))
+
+    def _could_be_owner(self, audio: np.ndarray) -> bool:
+        """For a call of which only her name was left. In a test the owner never scored below 0.59 on that one word, and five in six other voices below 0.2."""
+        assert self.ears
+        if not self.lock.known or not self.s.voice_lock:
+            return True
+        score = self.lock.score(self.ears.voice_print(audio))
+        if score < 0.2:
+            note(f"her name alone, in a voice that scored {score:.2f}")
+        return score >= 0.2
 
     def _write_down(self, audio: np.ndarray) -> tuple[str, Heard, np.ndarray]:
         assert self.ears
@@ -385,8 +319,9 @@ class Listener:
         found = quick.control(text) or quick.match(text, self.guard)
         return isinstance(found, str) or bool(found) and (found[0] in FIXED or not found[1])
 
-    def _called(self, phrase: str, audio: np.ndarray | None = None, rest: str = "", heard: Heard | None = None) -> None:
-        """Her name. Answer now; everything else can wait. rest: a command that came in the same breath, already written down."""
+    def _called(self, phrase: str, audio: np.ndarray | None = None, rest: str = "", heard: Heard | None = None, ask: str = "") -> None:
+        """Her name. Answer now; everything else can wait. rest: a command that came in the same breath, already written down.
+        ask: what she wants to know instead of only saying hello."""
         assert self.ears
         began = time.monotonic()
         loud = [float(np.sqrt(np.mean(f**2))) for f in list(self.recent)[-46:]]
@@ -397,10 +332,12 @@ class Listener:
             guest = score < 0.28  # she still answers: a cold or a new microphone must not lock you out. Actions then need the number on her screen.
             if guest:
                 note(f"woken by a voice that scored {score:.2f}")
-        self.guest, self.accepted, self.doubts = guest, 0, 0
+        self.guest, self.accepted, self.doubts, self.other = guest, 0, 0, False
         self._cut()
         more, answer = 0.0, ""
-        if self.met():
+        if ask and self.met():
+            self.speaker.say(ask)
+        elif self.met():
             hellos = self.speaker.hellos()
             answer = hellos[2 + int(began * 10) % 2] if guest else hellos[0] if phrase == "WAKE UP FRIDAY" else hellos[1 + int(began * 10) % 3]
             # "Wake up Friday" is answered at once. After "Hello Friday" people often go straight on, so she leaves a quarter of a second for that.
@@ -637,27 +574,34 @@ class Listener:
                 return
             if not self._let_in(heard):
                 return
-            heard.guest = True
+            # A short or unclear word is most likely the owner's. Taking it for a stranger's threw their talk away, and asked for a number at every turn.
+            heard.unsure = (heard.score or 0.0) >= STRANGER and not self.other
+            heard.guest = not heard.unsure
         else:
             self.accepted += 1
-            self.guest = False
-        if heard.score is not None and not self.learning_voice() and not p.trusted and not heard.guest:
+            self.guest = self.other = False
+        if heard.score is not None and not self.learning_voice() and not p.trusted and not heard.guest and not heard.unsure:
             self.lock.adapt(heard.print, heard.score)
-        note(f"{heard.seconds:.1f} s of speech, understood {time.monotonic() - p.last_sound:.1f} s after its last sound")
+        note(f"{heard.seconds:.1f} s of speech, understood {time.monotonic() - p.last_sound:.1f} s after its last sound" + (f", voice {heard.score:.2f}" if heard.score is not None else ""))
         # They paused, she took it as finished, and they went on: join the two.
         joined = p.started - self.last[0] < 0.9 and self.last[1] and self.is_busy() and not self.speaker.talking and not self.asking()
         self._pass_on(f"{self.last[1].rstrip('.!? ')} {text}" if joined else text, heard, joined)
 
     def _let_in(self, heard: Heard) -> bool:
         """It didn't sound like the owner. Being ignored without a word is worse than being asked for a number, so:
-        a doubtful voice, or one that woke her, may talk to her, and every action needs the number on her screen.
+        another voice that woke her may talk to her, and every action needs the number on her screen. A doubtful one only gets nothing private.
+        So may the first thing said after her name when it is too short to compare: she used to ask for it again every time.
         A clearly different voice in the middle of your conversation is ignored."""
         score = heard.score or 0.0
         note(f"a voice scored {score:.2f} over {heard.seconds:.1f} s")
         self.doubts += 1
-        if self.guest or score >= STRANGER or (not self.accepted and self.doubts > 1):
+        if self.guest or score >= STRANGER or (not self.accepted and (self.doubts > 1 or heard.seconds < SHORT)):
+            self.other = self.other or score < STRANGER and heard.seconds >= SHORT
             return True
         self.publish({"type": "notice", "text": "I heard another voice and ignored it."})
+        if self.accepted and heard.seconds < SHORT and self.asking() and time.monotonic() - self.unsure > 10:  # a short yes that is not enough to go by. Never ignored in silence
+            self.unsure = time.monotonic()
+            self.speaker.say("Was that you? Say it once more, in a few more words.")
         if not self.accepted:
             self.speaker.say("That didn't sound like you. Could you say it again?")
         return False

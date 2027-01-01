@@ -102,13 +102,18 @@ body { transition: opacity .34s, transform .34s; } body.leaving { opacity: 0; tr
 #ask h2, #fill h2 { font-size: 1.375rem; font-weight: 500; font-stretch: 95%; overflow-wrap: anywhere; }
 #ask-why { color: #FFCB80; }
 #ask-list { max-height: max(7.5rem, 28vh); margin-top: .5rem; margin-bottom: .1rem; color: #FBDDE1; overflow-wrap: anywhere; white-space: pre-line; }
-#fill-value { margin: .5rem 0; min-height: 1.4em; font-size: 1.875rem; letter-spacing: .06em; overflow-wrap: anywhere; }
-#fill-note { color: var(--dim); margin-bottom: .8rem; }
+#fill-rows { display: grid; gap: .6rem; margin-top: .6rem; max-height: 38vh; padding: 3px 3px 1rem; }
+.person { display: grid; grid-template-columns: 1fr 1.5fr; gap: .4rem .6rem; } .person.alone, #fill .person:only-child { grid-template-columns: 1fr; }
+#panel-body > .entry + .entry { margin-top: 12px; }
+.entry { display: grid; gap: .15rem; align-content: start; min-width: 0; } .entry span { color: var(--dim); font-size: .875rem; overflow-wrap: anywhere; }
+.entry input { width: 100%; min-width: 0; background: rgb(2 16 28 / .55); border: 1px solid var(--edge); border-radius: .8rem; padding: .45rem .75rem; letter-spacing: .02em; } .entry input:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 0 2px rgb(95 227 242 / .28); }
+#fill .alone input { font-size: 1.25rem; } #fill .person:not(.alone):not(:only-child) input { font-size: 1.0625rem; padding-inline: .6rem; letter-spacing: 0; } .entry input[aria-invalid=true] { border-color: var(--coral); } .entry small { color: var(--coral); font-size: .875rem; } .entry small:empty { display: none; }
+#fill-note { color: var(--dim); margin: .5rem 0 .8rem; }
 .answers { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
 .answers button { border: 1px solid rgb(255 214 219 / .45); background: rgb(255 255 255 / .08); min-width: 5.5rem; padding: .45rem 1.1rem; border-radius: 2rem; }
 .answers button:hover { background: rgb(255 255 255 / .17); }
 .answers #yes { background: var(--coral); border-color: transparent; color: #2A050B; font-weight: 600; } .answers #yes:hover { background: #FF97A1; }
-#fill .answers button { border-color: rgb(95 227 242 / .5); } #fill #fill-ok { background: var(--cyan); border-color: transparent; color: #03111A; font-weight: 600; }
+#fill .answers button { border-color: rgb(95 227 242 / .5); padding-inline: 1.05rem; } #fill #fill-ok { background: var(--cyan); border-color: transparent; color: #03111A; font-weight: 600; }
 #ask-left { margin-left: auto; color: #FBDDE1; font-variant-numeric: tabular-nums; }
 
 #tasks { margin-top: .2rem; }
@@ -146,6 +151,15 @@ dialog p, #folders { color: #C2DFE7; margin-bottom: .5rem; overflow-wrap: anywhe
 #check, .close { border: 1px solid var(--edge); background: rgb(255 255 255 / .08); padding: .5rem 1.3rem; border-radius: 2rem; } #check { margin-top: 1rem; }
 #check:hover { background: rgb(255 255 255 / .17); } .close:hover { background: #1F6684; }
 .close { display: block; position: sticky; bottom: 0; margin: 1.1rem 0 0 auto; background: #17506A; border-color: rgb(95 227 242 / .6); box-shadow: 0 .3rem 1.4rem rgb(0 8 18 / .7); }  /* always in reach, however long the list is */
+.foot { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1.1rem; pointer-events: none; } .foot button { pointer-events: auto; position: static; margin: 0; }
+#panel-save { border-radius: 2rem; padding: .5rem 1.6rem; background: var(--cyan); color: #03111A; font-weight: 600; box-shadow: 0 .3rem 1.4rem rgb(0 8 18 / .7); } #panel-save:hover { background: #8FF1FB; }
+dialog.wide { width: min(56rem, calc(100vw - 2rem)); padding-bottom: 0; } .wide .foot { margin: 1.1rem -1.7rem 0; padding: .8rem 1.7rem; background: rgb(6 31 48 / .97); border-top: 1px solid var(--edge); pointer-events: auto; } .wide #panel-save { box-shadow: none; }
+#panel-body .entry { scroll-margin-bottom: 6rem; }
+.book { display: grid; gap: .55rem; } .book .person { grid-template-columns: 1fr 1.5fr .9fr 5.4rem 6.2rem; align-items: start; } .person + .person .entry span, .person + .person .mate span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.book .mate { display: grid; gap: .15rem; justify-items: center; color: var(--dim); font-size: .875rem; } .book button, .add { color: var(--cyan); border: 1px solid rgb(95 227 242 / .4); border-radius: 2rem; padding: .3rem .9rem; align-self: start; margin-top: .25rem; } .book .person:first-child button { margin-top: 1.7rem; } .book button:hover, .add:hover { background: rgb(95 227 242 / .16); }
+.add { margin-top: .7rem; } .own { display: grid; grid-template-columns: repeat(3, 1fr); gap: .7rem .9rem; }
+.mate input, .row input[type=checkbox] { appearance: none; } .mate input { width: 2.6rem; height: 1.45rem; margin: .55rem 0; border-radius: 1rem; background: rgb(190 235 250 / .16); border: 1px solid var(--edge); position: relative; cursor: pointer; transition: background .18s; }
+.mate input::after { content: ""; position: absolute; top: 50%; left: .16rem; width: 1.05rem; height: 1.05rem; border-radius: 50%; background: var(--ice); transform: translateY(-50%); transition: left .18s; } .mate input:checked { background: #1C9DB5; } .mate input:checked::after { left: 1.26rem; }
 .items li { display: flex; gap: .6rem; padding: .5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; } .items li:first-child { border: 0; }
 .items span { flex: 1; min-width: 0; } .items small { display: block; color: var(--dim); font-size: .9375rem; }
 .items button { color: var(--cyan); align-self: start; padding: .1rem .8rem; border: 1px solid rgb(95 227 242 / .4); border-radius: 2rem; } .items button:hover { background: rgb(95 227 242 / .16); }
@@ -160,6 +174,7 @@ dialog p, #folders { color: #C2DFE7; margin-bottom: .5rem; overflow-wrap: anywhe
 }
 @media (max-height: 46rem) and (min-width: 60.01rem) { #gauges > div { margin-top: .42rem; } .card { padding: .8rem 1.05rem .85rem; } #talk { min-height: 6.6rem; padding: .7rem 1.4rem; } #her { font-size: 1.25rem; } header { padding-top: .8rem; } footer { padding-bottom: .75rem; } }
 @media (max-width: 76rem) { nav button { padding: .4rem .7rem; } }
+@media (max-width: 48rem) { .book .person { grid-template-columns: 1fr 1fr; } .book .person + .person .entry span, .book .person + .person .mate span { position: static; clip-path: none; width: auto; height: auto; } .own { grid-template-columns: 1fr 1fr; } }
 /* For whoever switched transparency off in Windows, or has a browser without frost. */
 @media (prefers-reduced-transparency: reduce) { .glass, dialog.glass, #notice { background: #0B2A3B; -webkit-backdrop-filter: none; backdrop-filter: none; } #ask { background: #4A1626; } }
 @supports not (backdrop-filter: blur(1px)) { dialog.glass, #notice { background: #0B2A3B; } }

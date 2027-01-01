@@ -14,6 +14,7 @@ from .brains import trust
 from .config import WORKSPACE
 from .dates import parse_when, spoken
 from .models import speaks_hindi
+from .people import who
 from .policy import Plan, Refused, Result, Risk
 from .tools import Context, choice, tool
 
@@ -85,12 +86,16 @@ def draft_email(ctx: Context, subject: str, body: str, to: str = "") -> Plan:
     return Plan(f"Open an email draft called \"{subject}\"", go, [*([f"To: {to}"] if to else []), body[:400]])
 
 
-@tool(Risk.WRITE, "Open a WhatsApp message draft. The user picks the person and presses send.", online=True, text="The message")
-def draft_whatsapp(ctx: Context, text: str) -> Plan:
+@tool(Risk.WRITE, "Open a WhatsApp message draft. The user presses send.", online=True, text="The message", to="The person's name, if the user said one?")
+def draft_whatsapp(ctx: Context, text: str, to: str = "") -> Plan:
+    found = [p for p in who(ctx.store, to) if p["mobile"]] if to else []
+    person = found[0] if len(found) == 1 else None
+    number = (f"91{person['mobile']}" if len(person["mobile"]) == 10 else person["mobile"].lstrip("+")) if person else ""
+
     def go() -> Result:
-        system.open_url("https://wa.me/?text=" + quote(text[:2000]))
-        return Result(True, "Pick who it's for in WhatsApp and press send.")
-    return Plan("Open a WhatsApp draft", go, [text[:400]])
+        system.open_url(f"https://wa.me/{number}?text=" + quote(text[:2000]))
+        return Result(True, f"It's ready for {to}. Press send in WhatsApp." if person else "Pick who it's for in WhatsApp and press send.")
+    return Plan(f"Open a WhatsApp draft{' to ' + (person['name'] or to) if person else ''}", go, [text[:400]])
 
 
 @tool(Risk.WRITE, "Open a filled-in Google Calendar event. The user checks it and presses save.", online=True, title="Event title", when="When, in the user's words",

@@ -5,18 +5,20 @@ from __future__ import annotations
 import re
 import time
 from datetime import datetime
+from typing import Callable
 
 from . import hindi, system
 from .dates import duration_seconds, extract_when
 from .policy import PathGuard, Refused
 from .tools import SITES
+from .wishes import understand
 
 I = re.IGNORECASE
 _CALL = r"(?:hey|hi|hello|ok|okay|hay|wake\W*up)"
 WAKE = re.compile(rf"^\W*(?:{_CALL}\W+)?friday\s*[,.!?:-]+\s*|^\W*{_CALL}\W+friday\b\W*", I)
 WAKE_UP = re.compile(r"^\W*(?:(?:hey|hello|hi)\W+)?(?:friday\W+wake\W*up|wake\W*up(?:\W+friday)?)\W*$", I)
 CALLED = re.compile(rf"^\W*(?:{_CALL}\W+)?friday\W*$|^\W*(?:hey|hi|hello)(?:\W+there)?\W*$", I)
-YES = hindi.Either(r"^\W*(?:(?:yes|yeah|yep|yup|ya|haan?|sure|ok|okay|alright|please|go ahead|do it|go for it|approved?|confirm(?:ed)?|you can|friday|that's fine|of course)\W*)+$", hindi.YES)
+YES = hindi.Either(r"^\W*(?:(?:yes|yeah|yep|yup|ya|haan?|sure|ok|okay|alright|please|go ahead|do it|go for it|approved?|confirm(?:ed)?|you can|friday|that's fine|of course)\W*)+(?:(?:and|then|now|it|that|do|please|friday|go ahead|for me|for us|you can|why not|register (?:me|us|it))\W*)*$", hindi.YES)
 NO = hindi.Either(r"^\W*(?:no|nope|nah|nahi|don'?t|do not|cancel|stop|leave it|not now|never ?mind|skip)\b.{0,30}$", hindi.NO)
 MEANT = re.compile(r"^\W*(?:no\W+|nope\W+|wrong\W+)?(?:i meant|i mean|i wanted you to)\s+(?:to\s+)?(.+)$", I)
 # While she waits for your OK to an email, these change it. "No, don't send it" is still a no.
@@ -44,6 +46,17 @@ _BEFORE = (rf"(?:(?:ok|okay|alright|all right|right|well|so|now|and|oh|hey|hi|he
 _AFTER = (rf"(?: (?:{_NAME}|{_CLEAR}|{_VAGUE}|{_OFF}|yourself|now|then|for|today|tonight|see you|later|soon|tomorrow|again|good ?night|take care|have a (?:good|nice|great) (?:day|night|evening|one)"
           rf"|thanks|thank you|so much|very much|please|dear|my))*")
 _BYE = re.compile(rf"{_BEFORE}(?P<said>{_CLEAR}|{_VAGUE}|{_OFF}){_AFTER}")
+
+
+_DOWN = re.compile(r"\b(?:shut ?(?:yourself )?(?:down|off)|(?:turn|switch|power) (?:yourself )?(?:off|down)|quit|exit|bandh? ?(?:ho|kar)|completely|fully)\b")
+
+
+def completely(text: str) -> bool:
+    """After "bye" a small ear still waits for her name. After "shut down" nothing does, not even the microphone."""
+    return bool(_DOWN.search(" ".join(re.findall(r"[a-z]+", hindi.roman(text).lower()))))
+
+
+HELLO_OR_BYE = "Was that hello, or goodbye?"
 
 
 def goodbye(text: str, asleep: bool = False) -> str:
@@ -114,6 +127,45 @@ def _github(t: str) -> tuple[str, dict] | None:
     return None
 
 
+# While you type in her box, and when you would rather type than spell.
+READY = re.compile(r"^\W*(?:(?:okay|ok|yes|yeah|i'?m|it'?s|that'?s|all|friday)\W+)*(?:done|finished|ready|save(?: it| them| that)?|that'?s (?:it|all)|submit(?: it)?)(?:\W+friday)?\W*$", I)
+_DETAIL = r"(?:e-?\s?mails?(?: ids?| address(?:es)?)?|(?:phone |mobile |contact |whats ?app )?numbers?|address(?:es)?|names?|ids?|contacts?(?: details?| info(?:rmation)?)?|(?:personal )?(?:details?|info(?:rmation)?)|spellings?|answers?)"
+_OWN = r"(?:(?:the|this|that|my|our|your|his|her|their|its|some|a|an|new|right|correct|personal|own|hackathon|team(?:'s)?|friends?'?s?) )*"
+TYPE_IT = [re.compile(p, I) for p in (
+    rf"(?:.{{0,40}}?\b(?:wrong|no|not right|not correct|it|address|name|number|details)\W+)?(?:(?:please|just|can|could|let|may) )*(?:me|i|i'll|i will|i'd rather|i would rather|i want to|i'd like to|i would like to|i'm going to|i can)(?: just| better| rather)? (?:type|write|enter)"
+    rf"(?: (?:it|that|them|this|those|{_OWN}{_DETAIL}(?:(?:,| and|,? and) {_OWN}{_DETAIL})*))?(?: (?:in|out|down|here|myself|instead|for you|by hand|please))*",
+    rf"(?:open|show(?: me)?|bring up|edit|change|update|correct|fix|fill in|add|enter|type)(?: up| in)? {_OWN}(?:contacts?(?: list| book| details?| form)?|address book|(?:personal |contact |own )?details|people|phone book|form for (?:names|details|addresses).*)",
+    r"add (?:a |an |another |some |my )?(?:new )?(?:contacts?|friends?|person|people)(?:'?s? (?:e-?mail(?: id| address)?|(?:phone |mobile )?number|address|details|contact))?")]
+TYPE_FOR = re.compile(r"(?:save|add|store|change|update|correct|fix|enter) (?!my\b|the\b)(.{2,40}?)'s (?:new |right |correct )?(?:e-?mail(?: id| address)?|(?:phone |mobile |contact |whats ?app )?number|contact(?: details)?|address|details|name)", I)
+
+
+_TOPIC = r"(?:tech(?:nology|nologies)?|science|scientific|space|world|global|international|india(?:n)?|national)"
+_NEWS = r"(?:news|headlines?|updates?)"
+_TODAY = r"(?: (?:today|now|right now|these days|this (?:morning|evening|week)|for (?:today|me)|of (?:today|the day)|lately|please))*"
+_GIVE = r"(?:(?:so|and) )?(?:what(?:'s| is| are|s)?|tell me|give me|read(?: me| out)?|show me|i want|let me hear|do you have|have you got|(?:is|are) there|catch me up on|update me (?:on|about|with)|how about|get me)"
+NEWS = re.compile(rf"(?:{_GIVE} )?(?:(?:the|any|some|all|today'?s|latest|new|newest|big(?:gest)?|top|main|current|recent|important|a bit of|about) )*(?:{_TOPIC}(?: (?:and|or) {_TOPIC})* )?{_NEWS}{_TODAY}(?: (?:in|about|on|from|of|around|across) (?:the )?(?:(?:world|field) of )?{_TOPIC}(?: (?:and|or) {_TOPIC})*{_TODAY})?"
+                  rf"|what(?:'s| is| are|s| has been| have been)? (?:happening|going on|new|the latest|the news|(?:the )?(?:big(?:gest)?|latest|new|main|recent) (?:changes?|things?|developments?|discover(?:y|ies)|breakthroughs?|inventions?)|changing|changed)(?: \w+ly)?{_TODAY} (?:in|around|across|with|through|on) (?:the )?(?:(?:world|field) of )?{_TOPIC}(?: (?:and|or) {_TOPIC})*{_TODAY}"
+                  rf"|what(?:'s| is|s)? (?:in|on) the {_NEWS}{_TODAY}"
+                  rf"|(?:catch me up|update me|bring me up to date)(?: (?:on|about|with|in) (?:the )?(?:world of )?{_TOPIC}(?: (?:and|or) {_TOPIC})*)?{_TODAY}", I)
+
+
+def _news(m: re.Match) -> dict:
+    # "the world of tech" is about tech
+    said = re.findall(r"tech|scien|space|india|national|world|global", re.sub(r"(?:world|field) of", "", re.sub("international", "world", m[0].lower())))
+    kinds = list(dict.fromkeys({"scien": "science", "national": "india", "global": "world"}.get(w, w) for w in said))
+    return {"topic": kinds[0]} if len(kinds) == 1 else {}
+
+
+_YOU = r"(?:you|yourself|friday|your ?self|your code)"
+IMPROVE = re.compile(rf"(?:(?:so|and) )?(?:(?:what|which|anything|is there anything|are there any)(?: (?:things?|changes?|improvements?|updates?|features?|bugs?|all|else))*(?: that)? (?:should|can|could|do|must|shall|would) (?:i|we)(?: need to| have to| want to)? (?:improve|change|fix|add|upgrade|update|make|do)(?: (?:in|about|on|to|for|with|inside|better))* {_YOU}(?: better| next| now)?"
+                     rf"|how (?:can|could|should|do) (?:i|we) (?:improve|upgrade|update|fix|make) {_YOU}(?: (?:better|smarter|faster|more (?:useful|helpful|like jarvis)|even|much|to be))*"
+                     rf"|what (?:do you need|are you missing|is missing in you|would make you (?:better|smarter|faster)|can you improve|would you (?:change|improve)(?: (?:in|about))?)(?: (?:in|about) yourself| yourself)?(?: to (?:be|get|become) better)?"
+                     rf"|how (?:can|could) you (?:improve|get better|become better)(?: yourself)?"
+                     rf"|(?:do you have |have you got |give me |tell me |any |some |your |suggest |recommend |me )*(?:ideas?|suggestions?|improvements?|recommendations?|changes|updates)(?: (?:for|to|on|about|in|of|how))*(?: (?:improving|improve|making|make|changing|change|upgrading|upgrade|update|updating|i can make (?:in|to)))? {_YOU}(?: better)?"
+                     rf"|(?:suggest|recommend) (?:me )?(?:some |any )?(?:improvements|changes|updates|upgrades)(?: (?:in|to|for) {_YOU})?"
+                     rf"|what (?:went wrong|didn't work|mistakes (?:did you make|have you made))(?: (?:with you|lately|recently|this week|so far|today))*|what (?:have you|did you) learn(?:ed)? from your mistakes)", I)
+
+
 def match(text: str, guard: PathGuard) -> tuple[str, dict] | str | None:
     """Return (tool, arguments), a ready answer, or None."""
     t = clean(text)
@@ -132,6 +184,16 @@ def match(text: str, guard: PathGuard) -> tuple[str, dict] | str | None:
         return "check_mail", {"question": t, "who": m[1]}
     if MAIL.fullmatch(low):
         return "check_mail", {"question": t, "which": "today" if "today" in low else "week" if "week" in low else "unread"}
+    if any(p.fullmatch(low) for p in TYPE_IT):
+        return "type_details", {}
+    if m := TYPE_FOR.fullmatch(t.replace("’", "'")):
+        return "type_details", {"who": m[1]}
+    if (m := NEWS.fullmatch(low)) and not re.fullmatch(r"(?:any|the|some|new|latest|is there|are there|do you have| )*updates?", low):
+        return "world_news", _news(m)
+    if IMPROVE.fullmatch(low):
+        return "improve_me", {}
+    if found := _hackathon(t):
+        return found
     if found := _github(t):
         return found
     if m := RESEARCH.fullmatch(t):
@@ -211,7 +273,44 @@ def match(text: str, guard: PathGuard) -> tuple[str, dict] | str | None:
     return None
 
 
-ONE_AT_A_TIME = {"push_project", "weather", "connect_app", "do_steps", "check_mail", "tidy_mail", "look_at_screen", "read_calendar", "write_document"}
+_HACK = r"(?:hack(?:ers?)?[\s-]?a?[\s-]?thons?)"
+_ASK = r"(?:(?:can|could|will) you(?: please)?|please|i want you to|now|go and)"
+_US = r"(?:me|us|my team|our team|me and my (?:team|friends))"
+_SITE_OF_HACKS = r"(un ?stop|hack ?(?:2|to|two) ?skills?|dev ?folio|hacker ?earth|hack ?india|re ?skilll?|where (?:you|u) elevate|know ?a ?fest|m ?l ?h)(?: ?(?:dot|\.) ?com)?"
+HACKATHONS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [(re.compile(p, I), f) for p, f in (
+    (rf"(?:(?:can you |please )?(?:find|search(?: for)?|look for|show|get|check(?: for)?|are there|any|what|which)(?: me| us)?(?: (?:some|any|the|all|new|best|good|open|upcoming|latest|hackathons? for))* {_HACK}(?: (?:are )?(?:there|open|coming up))?(?: for {_US})?(?: (?:happening |coming up )?(?:in|at|near|around) (.+?))?(?: for {_US})?(?: right now| now| please)?)",
+     lambda m: ("find_hackathons", {"where": m[1]} if m[1] else {})),
+    (rf"(?:(?:can you |please )?(?:find|search|look for|look up|show|browse|check|get)(?: me| us)? (?:(?:some|any|the|all|good|new|best) )*{_HACK} (?:on|from) (?:all|every|each)(?: of)?(?: the| them)?(?: \w+)?(?: platforms?| websites?| sites?)?"
+     rf"|(?:search|browse|check|look (?:on|at|through)) (?:on )?(?:all|every)(?: of)?(?: the)? (?:\w+ )?(?:platforms?|websites?|sites?) for (?:\w+ )?{_HACK})", lambda m: ("find_hackathons", {})),
+    (rf"open (?:the page of |the website of |up )?(?:the |that |this )?(first|second|third|fourth|fifth)?(?: one)? ?{_HACK}(?:'?s)?(?: page| website| site)?", lambda m: ("hackathon_window", {"what": m[1] or "it"})),
+    (r"open (?:up )?(?:the )?(hack ?(?:br[ei]+v[ei]n|driven|raven))(?: website| site)?", lambda m: ("open_website", {"address": "hackbriven"})),
+    (rf"(?:my|our|the) {_HACK} (cit(?:y|ies)|colleges?|places?) (?:is|are|should be) (?:now |only )?(.+)", lambda m: ("hackathon_rules", {"colleges" if m[1].lower().startswith("col") else "cities": m[2], "how": "only"})),
+    (rf"add (.+?) to (?:my|our|the) {_HACK} (cit(?:y|ies)|colleges?|places?)", lambda m: ("hackathon_rules", {"colleges" if m[2].lower().startswith("col") else "cities": m[1], "how": "add"})),
+    (rf"(?:my|our) (?:{_HACK} )?team(?:'s name)? is (?:called|named) (.+)", lambda m: ("hackathon_rules", {"team_name": m[1]})),
+    (rf"(?:add|put|include) (.+?) (?:to|in|into|on) (?:my|our|the) (?:{_HACK} )?team", lambda m: ("hackathon_team", {"who": m[1], "action": "add"})),
+    (rf"(?:add|type(?: in)?|enter|choose|set up|create|make) (?:(?:new|some|my|our|the|more|a) )*(?:{_HACK} )?(?:team ?(?:members?|mates?)?)(?:'?s? (?:names?|e-?mails?|address(?:es)?|details))?", lambda m: ("hackathon_team", {"who": "friends", "action": "add"})),
+    (rf"(?:remove|take|drop|kick) (.+?) (?:from|off|out of) (?:my|our|the) (?:{_HACK} )?team", lambda m: ("hackathon_team", {"who": m[1], "action": "remove"})),
+    (rf"(?:from now on )?(?:start |always )?(?:register|registering|sign|signing) {_US}(?: up)? for (?:the |all |good |best |every )*{_HACK} (?:by yourself|yourself|automatically|on your own|without asking(?: me)?)(?: from now on)?", lambda m: ("hackathon_autopilot", {"switch": "on"})),
+    (rf"(?:stop|don't|do not) (?:registering|register|signing|sign|looking|look|searching|search)(?: {_US})?(?: up)?(?: for)?(?: any| the)?(?: {_HACK})(?: by yourself| yourself| automatically)?", lambda m: ("hackathon_autopilot", {"switch": "off"})),
+    (rf"(?:forget|clear|delete|reset) (?:all )?(?:my|our|the) {_HACK} (?:rules|conditions)", lambda m: ("hackathon_rules", {"how": "clear"})),
+    (rf"(?:{_ASK} )?(?:register|sign|enrol+) {_US}(?: up)? (?:for|in|on) (?:(?:a|an|any|some|the)? ?(?:(?:good|best|next|suitable|new|nearby|offline|one) )*){_HACK}(?: (?:that fits|you find|please|now))*"
+     rf"|(?:{_ASK} )?(?:find|search(?: for)?|look for|get) (?:{_US} )?(?:(?:a|an|any|some|the|good|best|new|next|suitable) )*{_HACK} (?:and|then|and then) (?:(?:register|sign|enrol+) {_US}(?: up)?|apply)(?: (?:for|in|on|to) (?:it|them|one|that|(?:the )?best(?: one)?))?(?: for (?:me|us))?(?: please)?"
+     rf"|(?:{_ASK} )?(?:do|handle|take care of) (?:(?:all|the|my|our|whole) )*{_HACK} (?:registration|form)s?(?: (?:for (?:me|us)|yourself|completely|please))*", lambda m: ("register_hackathon", {"which": "the best"})),
+    (rf"(?:{_ASK} )?(?:fill(?: in| up| out)?|finish|complete|continue(?: with)?|submit|go on with|keep filling(?: in)?) (?:(?:the|my|our|that|this|whole|rest of) )*(?:{_HACK} )?(?:registration(?: form)?|form)(?: (?:for (?:me|us|the {_HACK}|that {_HACK})|yourself|completely|now|please))*", lambda m: ("register_hackathon", {"which": "the form"})),
+    (rf"(?:{_ASK} )?(?:add|invite|put|enter|write|use|correct|fix|change) (?:(?:my|our|the) )?(?:whole )?team(?:'?s)?(?: ?(?:name|members?|mates|details|and|their|my|our|team))* (?:to|in|into|on|for|with) (?:(?:the|that|my|our|this) )*(?:{_HACK} )?(?:registrations?|forms?|{_HACK})(?: (?:now|please|too))*", lambda m: ("register_hackathon", {"which": "the registration"})),
+    (rf"(?:{_ASK} )?(?:register|sign) {_US}(?: up)? for (?:the )?(it|that one|this one|(?:first|second|third|fourth|fifth)(?: one| {_HACK})?|.*{_HACK}.*)", lambda m: ("register_hackathon", {"which": m[1]})),
+    (rf"(?:which|what) {_HACK} (?:am i|are we|have (?:you|i|we)|did (?:you|i|we))\b.*|(?:show(?: me)? |what about |what are |list )?(?:my|our) {_HACK}(?: status| list| team)?", lambda m: ("my_hackathons", {})),
+    (rf"(?:sign|log)(?: me)? ?in ?(?:to|on|into) {_SITE_OF_HACKS}|open {_SITE_OF_HACKS} (?:to|and|so i can) (?:sign|log) ?in", lambda m: ("hackathon_window", {"what": m[1] or m[2]})),
+    (rf"(?:the |my )?answer (?:for|to|on|in) the (?:form|{_HACK})(?: question)? is,? (.+)", lambda m: ("hackathon_answer", {"answer": m[1]})))]
+
+
+def _hackathon(t: str) -> tuple[str, dict] | None:
+    if found := next((f(m) for p, f in HACKATHONS if (m := p.fullmatch(t))), None):
+        return found
+    return ("hackathon_rules", rules) if (rules := understand(t)) else None
+
+
+ONE_AT_A_TIME = {"type_details", "find_hackathons", "register_hackathon", "hackathon_rules", "hackathon_team", "hackathon_autopilot", "hackathon_window", "hackathon_answer", "push_project", "weather", "connect_app", "do_steps", "check_mail", "tidy_mail", "look_at_screen", "read_calendar", "write_document"}
 OPEN_AND_PLAY = re.compile(r"(?:open|go to|start)\s+(?:up\s+)?(youtube|you tube|spotify)(?:\s+app)?\s*(?:,\s*)?(?:(?:and|then|to)\s+)*(?:play|put on|(?:search|look)(?: for)?)\s+(?:me\s+)?(?:some\s+)?(.+?)(?:\s+(?:on|in) (?:it|there|youtube|spotify))?", I)
 _MAILS = r"(?:e-?\s?mails?|mails?|(?:g-?mail |mail ?|email )?inbox|g-?mail)"
 _DAY = r"(?:for |on )?(?:today|tomorrow|tonight|(?:this|next) (?:week|month)|(?:on |this |next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
@@ -341,7 +440,9 @@ CONTROLS = [(name, re.compile(p, I)) for name, p in {
     "permissions": r"(?:what (?:are you|have i) allowed(?: you)?(?: to do)?|show (?:me )?(?:my |the )?permissions)",
     "reset_permissions": r"(?:reset|remove|clear|forget|take back)(?: all)?(?: my| the| your)? permissions|(?:always )?ask me (?:for|before) everything(?: again)?",
     "snooze": r"snooze(?: (?:it|that|this))?(?: for)?(?: (.+))?|remind me (?:again )?(?:later|in (?:a bit|a while))",
-    "new_topic": r"(?:new (?:topic|conversation|chat)|start over|forget (?:this|the) conversation)",
+    "forget_talk": r"((?:forget|delete|erase|clear|remove)(?: about)?(?: all| everything)?(?: (?:of|about|from))?(?: (?:our|the|my|this|that|your|these|those))?(?: (?:last|past|previous|recent|old|earlier|entire|whole))? (?:conversations?|chats?|talks?|discussions?)(?: history)?(?: with (?:you|me))?(?: (?:from |of )?(?:today|yesterday))?"
+                   r"|(?:forget|delete|erase)(?: about)?(?: all| everything| all that| whatever)?(?: what| that)? (?:we(?:'ve)?|i(?:'ve)?|you(?:'ve)?)(?: have)?(?: just)? (?:talked about|discussed|said|spoken about|told you)(?: (?:from )?(?:today|yesterday|just now|so far))?)",
+    "new_topic": r"(?:new (?:topic|conversation|chat)|start over)",
     "check": r"(?:check yourself|check your ?self|(?:run|do) (?:a |your )?(?:self[- ]?)?(?:check|test|check-?up|diagnostics?)|test yourself|what(?:'s| is) wrong(?: with you)?|are you (?:okay|ok|working properly))",
     "window": r"(?:show yourself|(?:show|open) (?:me )?(?:your|the) (?:window|interface|face)|open yourself|appear)",
     "help": r"(?:help|what can you do(?: for me)?)",

@@ -216,7 +216,7 @@ class Groq:
     def _messages(messages: list[dict]) -> list[dict]:
         out = []
         for m in messages:
-            m = {k: v for k, v in m.items() if k not in ("tool_name", "own")}
+            m = {k: v for k, v in m.items() if k not in ("tool_name", "own", "past")}
             m["content"] = redact(m.get("content") or "")
             if m.get("tool_calls"):
                 m["tool_calls"] = [{"id": c["id"], "type": "function", "function": {"name": c["function"]["name"], "arguments": json.dumps(c["function"]["arguments"])}} for c in m["tool_calls"]]
@@ -725,6 +725,7 @@ class Brains:
         self.lighter = lambda messages, tools: (messages, tools)  # what the offline brain gets to read instead
         self.careful = lambda messages: messages   # the same request without what they let her remember, for a brain that learns
         self.learning = False                      # was the last answer from one that learns?
+        self.trouble: Callable[[str, BrainError], None] = lambda name, exc: None  # so she can say later what keeps getting in the way
         self.set_keys(keys, urls or {})
 
     def set_keys(self, keys: dict[str, str], urls: dict[str, str] | None = None) -> None:
@@ -780,7 +781,8 @@ class Brains:
             nonlocal spoken
             spoken = True
             on_text(piece)
-        private = any(m.get("own") for m in messages[_newest(messages) + 1:])  # what a tool has just found for this question
+        newest = _newest(messages)
+        private = any(m.get("own") for m in messages[newest + 1:]) or newest >= 0 and bool(messages[newest].get("past"))  # what a tool has just found for this question, or a question about your earlier talks
         for patience in (45, 20, 0):  # seconds a limit may last to be waited for, the first time, the second, and never a third
             failed: list[BrainError] = list(self.broken) if self.online else []
             for brain in self.ready():
@@ -815,6 +817,7 @@ class Brains:
                 except BrainError as exc:
                     self.problems[brain.name], self.failed_at[brain.name] = exc, time.monotonic()
                     failed.append(exc)
+                    self.trouble(brain.name, exc)
                     if spoken:
                         raise
             wait = self._soon(failed)

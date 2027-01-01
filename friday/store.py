@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY AUTOINCREMENT, text B
 CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY AUTOINCREMENT, title BLOB NOT NULL, pairs BLOB NOT NULL, created REAL NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS learned(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, k BLOB NOT NULL, body BLOB NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS talk(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, body BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS allowed(id INTEGER PRIMARY KEY AUTOINCREMENT, k BLOB NOT NULL, title BLOB NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS log(n INTEGER PRIMARY KEY, ts REAL NOT NULL, body BLOB NOT NULL, mac TEXT NOT NULL);
 """
@@ -224,6 +225,19 @@ class Store:
             if json.loads(self.vault.open(r["body"], "habit"))["title"] == title:
                 self._run("DELETE FROM habits WHERE id=?", r["id"])
 
+    # What you two said lately (see recent.py)
+    def add_talk(self, body: dict, keep: int, forget_before: float) -> int:
+        added = self._run("INSERT INTO talk(ts,body) VALUES(?,?)", time.time(), self.vault.seal(json.dumps(body, ensure_ascii=False), "talk")).lastrowid
+        self._run("DELETE FROM talk WHERE ts<? OR id<=(SELECT id FROM talk ORDER BY id DESC LIMIT 1 OFFSET ?)", forget_before, keep)
+        return added
+
+    def talks(self) -> list[tuple[int, float, dict]]:
+        return [(r["id"], r["ts"], json.loads(self.vault.open(r["body"], "talk"))) for r in self._rows("SELECT * FROM talk ORDER BY id")]
+
+    def drop_talks(self, ids: list[int]) -> None:
+        for one in ids:
+            self._run("DELETE FROM talk WHERE id=?", one)
+
     # File moves, so they can be undone
     def record_moves(self, title: str, pairs: list[tuple[str, str]]) -> None:
         self._run("INSERT INTO moves(title,pairs,created) VALUES(?,?,?)", self.vault.seal(title, "moves"),
@@ -255,8 +269,41 @@ class Store:
         return [{"n": r["n"], "ts": r["ts"], **json.loads(self.vault.open(r["body"], f"log{r['n']}"))}
                 for r in self._rows("SELECT * FROM log ORDER BY n DESC LIMIT ?", limit)]
 
+    LOG_KEEP, LOG_DAYS = 4000, 120
+
+    def tidy(self) -> None:
+        """Once a day, so she never grows: the oldest of the activity log, timers long over and moves nobody undoes any more.
+        The seal of the last entry that goes is kept and signed, so the rest can still be checked."""
+        now = time.time()
+        with self._lock:
+            self._run("BEGIN IMMEDIATE")
+            try:
+                last = self._rows("SELECT MAX(n) AS n FROM log")[0]["n"] or 0
+                gone = self._rows("SELECT n, mac FROM log WHERE n<=? OR ts<? AND n<? ORDER BY n DESC LIMIT 1", last - self.LOG_KEEP, now - self.LOG_DAYS * 86400, last)
+                if gone:
+                    n, mac = gone[0]["n"], gone[0]["mac"]
+                    self._run("DELETE FROM log WHERE n<=?", n)
+                    self.set_meta("log_base", f"{n}:{mac}:{self.vault.mac(f'base|{n}|{mac}'.encode())}")
+                self._run("DELETE FROM timers WHERE fired=1 AND fires<?", now - 7 * 86400)
+                self._run("DELETE FROM moves WHERE created<?", now - 60 * 86400)
+                self._run("DELETE FROM learned WHERE kind='refused' AND created<?", now - 30 * 86400)
+                self._run("COMMIT")
+            except Exception:
+                self._run("ROLLBACK")
+                raise
+            if self._rows("PRAGMA freelist_count")[0][0] * self._rows("PRAGMA page_size")[0][0] > 500_000:
+                self._run("VACUUM")
+            self._run("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def verify_log(self) -> tuple[bool, str]:
-        prev, count, mac = "start", 0, ""
+        prev, first, mac = "start", 0, ""
+        if base := self.get_meta("log_base"):
+            n, _, rest = base.partition(":")
+            prev, _, seal = rest.partition(":")
+            if not n.isdigit() or seal != self.vault.mac(f"base|{n}|{prev}".encode()):
+                return False, "The record of what was cleared away was changed."
+            first = int(n)
+        count = first
         for r in self._rows("SELECT * FROM log ORDER BY n"):
             count += 1
             mac = self.vault.mac(f"{r['n']}|{r['ts']!r}|{prev}|".encode() + r["body"])
@@ -267,4 +314,4 @@ class Store:
         expected = f"{count}:{self.vault.mac(f'head|{count}|{mac}'.encode())}" if count else None
         if head != expected:
             return False, "The newest entries were removed."
-        return True, f"All {count} entries are intact."
+        return True, f"All {count - first} entries are intact."

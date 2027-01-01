@@ -48,15 +48,16 @@ class Refused(Exception):
     """The action is not allowed or cannot be done. The message is shown to the user."""
 
 
-def approval(risk: Risk, *, tainted: bool, direct: bool, ask_all: bool, looks: bool = False, opens: bool = False) -> int:
+def approval(risk: Risk, *, tainted: bool, direct: bool, ask_all: bool, looks: bool = False, opens: bool = False, asked: bool = False) -> int:
     """How she must ask, 0 to 3 (see Risk).
     tainted: outside text (a file, a web page, another app) is in the conversation.
     direct: the command came word for word from the user, not from the language model.
+    asked: the model chose it, and the user's own words just now ask for the same (see asked in pick.py).
     opens: it starts an app. That is asked, but what happens inside an app is not, unless ask_all is on."""
     if risk == Risk.READ:
         return 1 if ask_all and looks else 0
-    if tainted and not direct:
-        return 3  # that text may have steered the model, so only a number read out loud counts
+    if tainted and not direct and not asked:
+        return max(int(risk), 2)  # that text may have steered the model, so this needs a yes in the owner's voice
     if risk == Risk.WRITE and not ask_all:
         return 1 if opens else 0
     return int(risk)

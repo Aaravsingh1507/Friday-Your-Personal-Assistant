@@ -45,7 +45,7 @@ def checkup(settings, listen: bool = True) -> int:
         except Exception as exc:
             line(False, "Speech file", str(exc), "Run setup again with the internet on, to download the missing speech file.")
     try:
-        from .ears import CALLED, Ears, Gain
+        from .ears import Ears, Gain, called as her_name
 
         ears = Ears(settings.speech_model)
         line(True, "Hearing", f"loaded, {settings.speech_model}")
@@ -98,7 +98,7 @@ def checkup(settings, listen: bool = True) -> int:
                 line(False, "Microphone", f"{mic.name_of(device)} gives no sound at all" + (f", but {mic.name_of(other)} works, and she will use that one" if other is not None else ""), "" if other is not None else mic.advice(device))
             else:
                 words = ears.transcribe(np.concatenate(sound))
-                called = quick or bool(CALLED.search(words))
+                called = quick or bool(her_name(words))
                 line(True, "Microphone", f"{mic.name_of(device)} works, loudest moment {level:.4f}" + (" (quiet, so she turns it up)" if level < 0.02 else ""))
                 line(called, "Wake phrase", "heard" if called else f"not heard. {len(words.split())} words were understood", "" if called else "Speak a little closer to the laptop and turn up the microphone in Sound settings.")
 

@@ -165,14 +165,25 @@ _COMMANDS: list[tuple[re.Pattern, str | Callable]] = [(re.compile(p), out) for p
     (rf"(?:ye|yah|yeh|is)?\s*tab\s+(?:ko\s+)?bandh?[ai]?\s*{DO}", "close tab"),
     (rf"(.+?)\s+(?:ko\s+)?(?:bandh?[ai]?\s*{DO}|close\s+{DO})", lambda m, say: _thing(m, say, "close")),
     (rf"(.+?)\s+(?:ko\s+)?{OPEN}", lambda m, say: _thing(m, say, "open")),
+    # news
+    (rf"(?:(?:mujhe|aj|kal|ki|ka|ke|taza|taja|nayi|nai|naya|kuchh?|koi|latest|(tech|technology|science|vigyan|space|duniya|world|india|desh|bharat))\s+)*(?:khabr?[aei]\w*|news|samachar|headlines?)\s*(?:(?:{PUT_ON}|bata{_GO}|padh{_GO})|kya(?:\s+kya)?{IS})?", lambda m, say: _news(m)),
+    (rf"(?:aj(?:kal)?\s+)?(tech|technology|science|vigyan|space|duniya|world|india|desh|bharat)\s+(?:(?:ki|ke)\s+(?:duniya\s+)?)?(?:mein|men|me)\s+(?:aj(?:kal)?\s+)?(?:kya(?:\s+kya)?|naya)\s+(?:naya\s+)?(?:chal|ho|hua|kya|hai)\w*{IS}", lambda m, say: _news(m)),
+    # about herself
+    (rf"(?:mujhe\s+)?(?:tum|ap|tujh|khud|apne\s+ap)\s*(?:mein|men|me|ko)\s+(?:aur\s+)?(?:kya(?:\s+kya)?|kaun\s*s[aei]|kaise)\s+(?:kuchh?\s+)?(?:changes?|sudhar|improve(?:ment)?s?|badal\w*|behtar|better|update|fix|add)\s*(?:{DO}|kar\w*|bana\w*)?(?:\s+(?:sakta|sakti|sakte|chahiye|hun|hu|ho))*{IS}", "what should i improve in you"),
     # talking to her
     (rf"(?:(?:mujhse|mujh\s+se|mere\s+(?:sath|se)|hamesha|ab\s+se|se)\s+)*(hindi|hinglish|english|angre[jz]i)\s+(?:mein|men|me)\s+(?:hi\s+)?(?:bat\s+(?:{DO}|kiya\s+karo)|bol{_GO}|bola\s+karo|(?:jawab|reply|answer)\s+(?:do|de|dena|dijiye|diya\s+karo|{DO}))",
      lambda m, say: "speak in " + ("english" if m[1][0] in "ea" else "hindi")),
+    (r"(?:(?:main|mai|me|mein|mujhe|khud|hi|nam|name|email|mail|number|nanbar|address|id|details?|contact|ka|ki|ko|ye|yeh|ise|isko|isse|uska|uski|mera|meri|mere|dost)\s+)*(?:type|taip)\s+(?:karunga|karungi|karta|karti|karna|karne\s+(?:do|de)|kar\s+(?:dunga|dungi|deta|deti|dun|leta|leti|lunga|lungi))(?:\s+(?:hai|hun|hu|hoon))?", "let me type it"),
     (rf"(?:phir|fir|dobara|[vw]apas)(?:\s+se)?\s+(?:bol|bata|kah){_GO}|kya\s+(?:bola|kaha)(?:\s+(?:tumne|apne))?", "say that again"),
     (rf"(?:thod[aei]\s+)?(?:dhire|aram\s+se)\s+(?:bol|bat\s+kar){_GO}", "speak slower"),
     (rf"(?:thod[aei]\s+)?(?:tez|tej|jaldi)\s+(?:bol|bat\s+kar){_GO}", "speak faster"),
     (r"(?:tum|ap)\s+kya(?:\s+kya)?\s+kar\s+sakt[ie]\s+(?:ho|hai|hain)", "what can you do"),
 ]]
+
+
+def _news(m: re.Match) -> str:
+    kind = {"vigyan": "science", "duniya": "world", "desh": "india", "bharat": "india"}.get(m[1] or "", m[1] or "")
+    return f"{kind} news".strip()
 
 
 def _timer(m: re.Match) -> str:

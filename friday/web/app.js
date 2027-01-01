@@ -13,6 +13,7 @@ try { if (token) sessionStorage.setItem("friday", token); else token = sessionSt
 history.replaceState(null, "", "/");
 
 let ws, leaving = 0, gone = true, state = "idle", awake = false, sleepAt = 0, sleepAfter = 60, micState = "starting", saying = 0, card = null, box = null, skew = 0, parted = false;
+let blanks = [], sheet = null, touch = 0, opened = 0;
 let board = { tasks: [], timers: [] }, settings = {}, mic = 0, voice = 0, done = [];
 const gauges = {};
 const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
@@ -36,7 +37,7 @@ function mode() {
   const m = gone ? "gone" : card || box ? "asking" : micState === "starting" ? "starting" : !awake ? "asleep" : saying > performance.now() || voice > .02 ? "speaking" : state === "thinking" ? "thinking" : "listening";
   if (document.body.dataset.mode !== m) { document.body.dataset.mode = m; pace(); hum(); count(); }
   const word = { gone: "Stopped", asking: "", starting: "Starting", asleep: "Asleep", speaking: "Speaking", thinking: "Working", listening: "Listening" }[m];
-  put($("state"), card && !card.number ? "Yes or no?" : box ? "Check it" : micState === "muted" && m !== "asking" ? "Muted" : word);
+  put($("state"), card && !card.number ? "Yes or no?" : box ? "Type it" : micState === "muted" && m !== "asking" ? "Muted" : word);
   $("number").hidden = !(card && card.number); if (card && card.number) put($("number"), String(card.number));
   put($("mic").lastElementChild, micState === "muted" ? "Unmute mic" : "Mute mic"); $("mic").className = micState === "muted" ? "off" : "";
   return m;
@@ -44,8 +45,8 @@ function mode() {
 
 const on = {
   settings(m) { settings = m; sleepAfter = m.sleep_after_seconds; drawSettings(); },
-  awake(m) { awake = m.on; if (m.on) sleepAt = now() + (m.left ?? m.seconds); else { $("you").textContent = ""; $("her").textContent = "Say “Wake up Friday”."; if (settings.hide_when_asleep && !settings.can_hide) setTimeout(() => { if (!awake) window.close(); }, 700); } if (m.seconds) sleepAfter = m.seconds; mode(); },
-  mic(m) { micState = m.state; $("ear").textContent = m.state === "on" ? `Listening through ${m.text}` : m.state === "error" || m.state === "silent" ? m.text : ""; $("ear").className = m.state === "on" ? "" : "bad"; if (m.state === "on" && !awake && !$("her").textContent) $("her").textContent = "Say “Wake up Friday”."; mode(); },
+  awake(m) { awake = m.on; if (m.on) sleepAt = now() + (m.left ?? m.seconds); else { $("you").textContent = ""; $("her").textContent = micState === "muted" ? "I can't hear you. Click “Unmute mic”." : "Say “Wake up Friday”."; if (settings.hide_when_asleep && !settings.can_hide && micState !== "muted") setTimeout(() => { if (!awake) window.close(); }, 700); } if (m.seconds) sleepAfter = m.seconds; mode(); },
+  mic(m) { micState = m.state; $("ear").textContent = m.state === "on" ? `Listening through ${m.text}` : m.state === "muted" ? "Her microphone is off. Click “Unmute mic”." : m.state === "error" || m.state === "silent" ? m.text : ""; $("ear").className = m.state === "on" ? "" : "bad"; if (m.state === "muted") $("her").textContent = "I can't hear you. Click “Unmute mic”."; else if (m.state === "on" && !awake && (!$("her").textContent || /Unmute mic/.test($("her").textContent))) $("her").textContent = "Say “Wake up Friday”."; mode(); },
   state(m) { state = m.state; mode(); },
   heard(m) { $("you").textContent = m.text; $("her").textContent = ""; rise($("you")); },
   saying(m) { if ($("her").textContent !== m.text) { $("her").textContent = m.text; rise($("her")); } saying = performance.now() + 400; mode(); },
@@ -88,12 +89,27 @@ const on = {
   },
   approval_done(m) { if (card && card.id === m.id) { card = null; $("ask").hidden = true; $("talk").hidden = false; mode(); } },
   fill(m) {
-    box = m; $("fill-title").textContent = m.title; $("fill-value").textContent = m.value || "Spell it to her"; $("fill-ok").hidden = !m.value;
-    if ($("fill").hidden) { $("fill").hidden = false; rise($("fill")); } $("talk").hidden = true; mode();
-    $("fill-ok").disabled = true; setTimeout(() => { $("fill-ok").disabled = false; }, 500);  // a click in the first moment was meant for something else
+    const fresh = !box || box.id !== m.id, more = !fresh && m.rows.length > blanks.length; box = m;
+    put($("fill-title"), m.title); $("fill-more").hidden = !m.more || m.rows.length > 8;
+    if (fresh || more) {
+      blanks = m.rows.map((r, row) => Object.fromEntries(Object.keys(r).map((field) => { const e = entry(LABELS[field], r[field], field); e.input.addEventListener("input", () => send({ type: "typed", id: m.id, row, field, value: e.input.value })); return [field, e]; })));
+      $("fill-rows").replaceChildren(...blanks.map((r) => { const d = make("div", r.name ? "person" : "person alone"); d.append(...Object.values(r)); return d; }));
+    }
+    blanks.forEach((r, i) => { for (const field in r) { if (r[field].input.value !== m.rows[i][field]) r[field].input.value = m.rows[i][field]; const w = m.wrong.find(([n, f]) => n === i && f === field); r[field].wrong(w ? w[2] : ""); } });
+    if (fresh) {
+      $("fill").hidden = false; $("talk").hidden = true; rise($("fill")); mode(); opened = performance.now();
+      $("fill-ok").disabled = true; setTimeout(() => { $("fill-ok").disabled = false; }, 500);  // a click in the first moment was meant for something else
+    }
+    const all = blanks.flatMap((r) => Object.values(r)), bad = m.wrong[0];
+    const next = more ? blanks.at(-1).name : bad ? blanks[bad[0]][bad[1]] : fresh ? all.find((e) => !e.input.value) || all.at(-1) : null; if (next) next.input.focus();
   },
-  fill_done(m) { if (box && box.id === m.id) { box = null; $("fill").hidden = true; $("talk").hidden = false; mode(); } },
-  panel(m) { drawPanel(m); },
+  fill_done(m) { if (box && box.id === m.id) { box = null; blanks = []; $("fill-rows").replaceChildren(); $("fill").hidden = true; $("talk").hidden = false; mode(); } },
+  panel(m) { if (m.name === "people" && sheet && $("panel").open) look(m.who); else drawPanel(m); },
+  details(m) {
+    if (!sheet) return; if (!m.wrong.length) { sheet = null; $("panel").close(); return notice("Saved."); }
+    for (const e of Object.values(sheet.at)) e.wrong(""); for (const [key, why] of m.wrong) if (sheet.at[key]) sheet.at[key].wrong(why);
+    const first = sheet.at[m.wrong[0][0]]; if (first) first.input.focus();
+  },
   apps() { if ($("panel").open && shown === "apps") send({ type: "panel", name: "apps" }); },  // one was connected, or the sign-in ended
 };
 
@@ -208,20 +224,74 @@ function wave(t) {
   if (settled) sound.on = false; else requestAnimationFrame(wave);
 }
 
+// The only places where something can be typed: names, addresses, numbers and your own details. It is kept as just that, and never read as a command.
+const LABELS = { name: "Name", email: "Email address", mobile: "Mobile number" };
+let lists = 0;
+function entry(label, value, kind, options = []) {
+  const el = make("label", "entry"), input = make("input"), why = make("small");
+  input.type = "text"; input.value = value; input.autocomplete = "off"; input.spellcheck = false; input.maxLength = kind === "long" ? 600 : 120; if (kind === "email") input.inputMode = "email"; if (kind === "mobile") input.inputMode = "tel";
+  if (options.length) { const few = make("datalist"); few.id = "few" + ++lists; few.append(...options.map((o) => { const x = make("option"); x.value = o; return x; })); input.setAttribute("list", few.id); input.placeholder = options.length < 7 ? options.join(" / ") : "Choose one"; el.append(few); }
+  el.append(make("span", "", label), input, why); el.input = input; el.wrong = (text) => { put(why, text); input.setAttribute("aria-invalid", String(!!text)); };
+  input.addEventListener("input", () => { touch = performance.now(); el.wrong(""); }); return el;
+}
+// Enter goes on to the next empty field. In the last one, or in one left empty, it means: that's all.
+$("fill-rows").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing || !box) return; e.preventDefault();
+  if (performance.now() - opened < 800) return;  // it was meant for the window you were typing in when this one came up
+  const all = [...$("fill-rows").querySelectorAll("input")], next = e.target.value ? all.slice(all.indexOf(e.target) + 1).find((i) => !i.value) : null;
+  if (next) next.focus(); else send({ type: "fill", id: box.id, ok: true });
+});
+function drawForm(m) {
+  sheet = { me: {}, asks: [], rows: [], gone: [], at: {}, was: {}, list: make("div", "book") }; touch = performance.now();
+  const part = (name, ...what) => [make("h3", "", name), ...what], grid = make("div", "own"), add = make("button", "add", "Add a person"); add.type = "button"; add.onclick = () => person().parts.name.input.focus();
+  for (const f of m.me) { const e = entry(f.label, f.value, f.kind); sheet.me[f.id] = e; sheet.was[f.id] = f.value; grid.append(e); }
+  sheet.asks = m.asks.map((a) => ({ ask: a.ask, el: entry(`${a.title}: ${a.ask}`, "", "long", a.options) }));
+  m.people.forEach((p) => person(p)); person();
+  $("panel-body").replaceChildren(...(sheet.asks.length ? part("A form wants to know", ...sheet.asks.map((a) => a.el)) : []), ...part("Your people", sheet.list, add), ...part("You", make("p", "", "She fills this in when she signs you up for something. Leave out what you don't want to give."), grid));
+}
+function person(p = null) {
+  const row = make("div", "person"), team = make("label", "mate"), tick = make("input"), out = make("button", "", "Remove"), parts = Object.fromEntries(Object.keys(LABELS).map((k) => [k, entry(LABELS[k], p ? p[k] : "", k)]));
+  tick.type = "checkbox"; tick.checked = !!(p && p.team); team.append(make("span", "", "On my team"), tick); out.type = "button";
+  const r = { row, parts, tick, was: p ? [p.name, p.email] : ["", ""] }; sheet.rows.push(r);
+  out.onclick = () => { if (p) sheet.gone.push(r.was); sheet.rows = sheet.rows.filter((x) => x !== r); row.remove(); if (!sheet.rows.length) person(); };
+  out.setAttribute("aria-label", `Remove ${p ? p.name || p.email : "this row"}`); row.append(...Object.values(parts), team, out); sheet.list.append(row); return r;
+}
+function look(who) {  // whom you named is in front of you
+  const said = (who || "").toLowerCase(), empty = () => sheet.rows.find((r) => !Object.values(r.parts).some((e) => e.input.value)) || person();
+  let r = said && sheet.rows.find((x) => x.parts.name.input.value.toLowerCase().includes(said)); if (!r) { r = empty(); if (who) r.parts.name.input.value = who; }
+  const at = said ? r.parts.email : sheet.asks.length ? sheet.asks[0].el : r.parts.name; at.input.focus(); at.input.select(); at.scrollIntoView({ block: "center" });
+}
+function saveForm() {
+  if (!sheet) return; const value = (e) => e.input.value.trim(), { me, was, rows, asks, gone } = sheet;
+  sheet.at = Object.fromEntries([...Object.keys(me).map((k) => [`me.${k}`, me[k]]), ...rows.flatMap((r, n) => Object.keys(r.parts).map((k) => [`people.${n}.${k}`, r.parts[k]]))]);
+  send({ type: "details", me: Object.fromEntries(Object.keys(me).filter((k) => value(me[k]) !== was[k]).map((k) => [k, value(me[k])])), gone, answers: Object.fromEntries(asks.map((a) => [a.ask, value(a.el)])),
+    people: rows.map((r) => ({ name: value(r.parts.name), email: value(r.parts.email), mobile: value(r.parts.mobile), team: r.tick.checked, was: r.was })) });
+}
+$("panel-save").onclick = saveForm; $("panel").addEventListener("close", () => { sheet = null; });
+$("panel-body").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing || !sheet || e.target.type !== "text") return; e.preventDefault();
+  const all = [...$("panel-body").querySelectorAll("input[type=text]")], next = all[all.indexOf(e.target) + 1]; if (next && !e.ctrlKey) next.focus(); else saveForm();
+});
+setInterval(() => { if ((sheet || box) && awake && performance.now() - touch < 6e5) send({ type: "busy" }); }, 10000);  // you may be looking up a number, and she shouldn't put the window away meanwhile
+
 let shown = "";
 function drawPanel(m) {
-  const body = $("panel-body"), title = { apps: "Your apps", learned: "What she has learned", permissions: "Allowed without asking", activity: "Activity" }[m.name]; $("panel-title").textContent = title;
+  const form = m.name === "people"; $("panel").classList.toggle("wide", form); $("panel-save").hidden = !form; $("panel-close").textContent = form ? "Cancel" : "Done";
+  const body = $("panel-body"), title = { people: "You and your people", apps: "Your apps", learned: "What she has learned", permissions: "Allowed without asking", activity: "Activity" }[m.name]; $("panel-title").textContent = title;
   const item = (text, small, buttons) => { const li = make("li"), s = make("span", "", text); if (small) s.append(make("small", "", small)); li.append(s, ...buttons.map(([label, message]) => { const b = make("button", "", label); b.type = "button"; b.setAttribute("aria-label", `${label}: ${text}`); b.onclick = () => send(message); return b; })); return li; };
   const list = (items) => { const ul = make("ul", "items"); ul.append(...items); return ul; };
   shown = m.name;
-  if (m.name === "apps") {
+  if (form) {
+    $("panel-note").textContent = "Type here what is easily misheard. It is kept encrypted on this laptop.";
+    drawForm(m);
+  } else if (m.name === "apps") {
     $("panel-note").textContent = "You sign in on the app's own page in your browser, and she never sees your password. Then ask her about it. What she looks up there goes to her online brain. Changes need the number on her screen, every time.";
     const row = (a) => item(a.text, a.state === "waiting" ? "Sign in on the page in your browser" : a.about, [[a.state ? (a.state === "on" ? "Disconnect" : "Cancel") : "Connect", { type: "app", name: a.id, on: !a.state }]]);
     const all = [...m.own, ...m.apps], on = all.filter((a) => a.state), off = all.filter((a) => !a.state);
     body.replaceChildren(...(on.length ? [make("h3", "", "Connected"), list(on.map(row))] : []), make("h3", "", "You can connect"), list(off.map(row)));
   } else if (m.name === "learned") {
     $("panel-note").textContent = "Kept encrypted on this laptop. It never lets her skip asking you.";
-    const parts = [["ask", "May she remember this?"], ["facts", "Facts"], ["phrases", "Your phrases"], ["contacts", "Email addresses"], ["routines", "Routines"], ["habits", "Habits"]].filter(([k]) => m[k].length).flatMap(([k, name]) => [make("h3", "", name),
+    const parts = [["ask", "May she remember this?"], ["lessons", "How you want her to be"], ["facts", "Facts"], ["talk", "What you talked about lately"], ["heard", "What she had misheard"], ["phrases", "Your phrases"], ["routines", "Routines"], ["habits", "Habits"]].filter(([k]) => m[k].length).flatMap(([k, name]) => [make("h3", "", name),
       list(m[k].map((x) => item(x.text, "", k === "ask" ? [["Yes", { type: "fact", id: x.id, keep: true }], ["No", { type: "fact", id: x.id, keep: false }]] : [["Forget", { type: "remove", group: k, id: x.id }]])))]);
     body.replaceChildren(...(parts.length ? parts : [make("p", "", "Nothing yet. Say “When I say study time, open Antigravity and set a timer for 50 minutes”.")]));
   } else if (m.name === "permissions") {
@@ -238,12 +308,13 @@ function drawPanel(m) {
     })));
   }
   if (!$("panel").open) { $("panel").showModal(); pace(); }
+  if (form) look(m.who);
 }
 
 function drawSettings() {
   $("set-voice").replaceChildren(...Object.entries(settings.voices).map(([k, about]) => { const o = make("option", "", about); o.value = k; return o; }));
   const nap = $("set-sleep_after_seconds"); if (![...nap.options].some((o) => +o.value === settings.sleep_after_seconds)) { const o = make("option", "", `${settings.sleep_after_seconds} seconds`); o.value = settings.sleep_after_seconds; nap.append(o); }
-  for (const k of ["voice", "speech_speed", "sleep_after_seconds", "hide_when_asleep", "learn", "speak_up"]) {
+  for (const k of ["voice", "speech_speed", "sleep_after_seconds", "hide_when_asleep", "learn", "speak_up", "remember_talk", "news"]) {
     const el = $(`set-${k}`); if (el.type === "checkbox") el.checked = settings[k]; else el.value = settings[k];
     el.onchange = () => send({ type: "setting", name: k, value: el.type === "checkbox" ? el.checked : k === "voice" ? el.value : Number(el.value) });
   }
@@ -255,8 +326,9 @@ $("core").onclick = () => send({ type: "core" });
 $("yes").onclick = () => card && send({ type: "decide", id: card.id, answer: "yes" });
 $("always").onclick = () => card && send({ type: "decide", id: card.id, answer: "always" });
 $("no").onclick = () => card && send({ type: "decide", id: card.id, answer: "no" });
-$("fill-ok").onclick = () => box && send({ type: "fill", id: box.id, value: box.value });
-$("fill-no").onclick = () => box && send({ type: "fill", id: box.id, value: "" });
+$("fill-ok").onclick = () => box && send({ type: "fill", id: box.id, ok: true });
+$("fill-no").onclick = () => box && send({ type: "fill", id: box.id, ok: false });
+$("fill-more").onclick = () => box && send({ type: "typed", id: box.id, row: box.rows.length, field: "name", value: "" });
 $("mic").onclick = () => send({ type: "mic", on: micState === "muted" });
 $("check").onclick = () => { $("settings").close(); send({ type: "check" }); };
 // Using the window counts as company, so she doesn't put it away under your hands.

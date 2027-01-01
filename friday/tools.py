@@ -9,7 +9,7 @@ import shutil
 import time
 import zipfile
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -96,6 +96,15 @@ def choice(about: str, *options: str) -> dict:
 
 
 @dataclass
+class Expect:
+    """A question of hers that what you say next may answer, without any brain. It only counts while that question is the last thing she said."""
+    line: str
+    reads: Callable[[str], tuple[str, dict] | None]  # your words: the action they stand for, or None when they are no answer
+    choice: bool = False  # one of a few answers. Otherwise everything that isn't a command or a question counts
+    at: float = field(default_factory=time.time)
+
+
+@dataclass
 class Context:
     store: Store
     settings: Settings
@@ -106,7 +115,15 @@ class Context:
     mail: object = None     # the emails they were just told about
     tidied: Callable[[], Plan] | None = None  # takes back her last change in Gmail, if nothing was moved since
     calendar: object = None  # reads their Google Calendar
+    world: object = None     # the news she collects by herself
+    growth: object = None    # what went wrong lately, and what would help
     work: Callable | None = None  # starts a longer job that goes on while they do something else
+    rules_at: float = 0.0           # when they last told her what they want from a hackathon
+    hackathons: list | None = None  # the ones she just told them about, so "the second one" means something
+    expect: Expect | None = None    # what she has just asked for a job she is on
+    doing: tuple[str, str, float] | None = None  # what you two are in the middle of, the tools it needs, and since when
+    typed: list[dict] = field(default_factory=list)  # who they have just typed in, while the action that asked for it is planned again
+    open_form: Callable[[str], None] = lambda who: None  # shows the form in her window where names, addresses and numbers are typed
     out: Callable[[str], None] | None = None  # takes an answer piece by piece, so she can start speaking early
 
 
@@ -630,10 +647,12 @@ def close_app(ctx: Context, name: str) -> Plan:
 SITES = {"youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "google": "https://www.google.com",
          "github": "https://github.com", "whatsapp web": "https://web.whatsapp.com", "linkedin": "https://www.linkedin.com",
          "leetcode": "https://leetcode.com", "chatgpt": "https://chatgpt.com", 
-         "unstop": "https://unstop.com", "devfolio": "https://devfolio.co", "stack overflow": "https://stackoverflow.com"}
+         "unstop": "https://unstop.com", "devfolio": "https://devfolio.co", "stack overflow": "https://stackoverflow.com",
+         "hack2skill": "https://hack2skill.com", "hackerearth": "https://www.hackerearth.com/challenges/hackathon/", "hackindia": "https://hackindia.org/hackathons", "knowafest": "https://www.knowafest.com/categories/hackathons",
+         "devpost": "https://devpost.com/hackathons", "hackbriven": "https://hackbriven.com/events", "internshala competitions": "https://internshala.com/competitions/hackathons/"}
 
 
-NAMES = {"youtube": "YouTube", "github": "GitHub", "linkedin": "LinkedIn", "leetcode": "LeetCode", "chatgpt": "ChatGPT", "whatsapp web": "WhatsApp"}
+NAMES = {"youtube": "YouTube", "github": "GitHub", "linkedin": "LinkedIn", "leetcode": "LeetCode", "chatgpt": "ChatGPT", "whatsapp web": "WhatsApp", "hackerearth": "HackerEarth", "hackindia": "HackIndia", "knowafest": "KnowAFest"}
 
 
 def site_name(url: str) -> str:
@@ -697,7 +716,7 @@ def step_plans(ctx: Context, steps: list[str]) -> list[Plan]:
     plans = []
     for step in steps:
         found = quick.match(step, ctx.guard)
-        if not isinstance(found, tuple) or TOOLS[found[0]].name in ("save_routine", "do_routine", "do_steps", "tidy_mail", "look_at_screen", "write_document"):
+        if not isinstance(found, tuple) or TOOLS[found[0]].name in ("save_routine", "do_routine", "type_details", "do_steps", "tidy_mail", "look_at_screen", "write_document"):
             raise Refused(f"I don't know how to do \"{step}\" as one of several steps. Use steps like \"open Chrome\" or \"set a timer for 50 minutes\".")
         t = TOOLS[found[0]]
         values = t.clean(found[1])
